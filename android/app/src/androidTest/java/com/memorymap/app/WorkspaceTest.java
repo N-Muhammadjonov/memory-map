@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.app.Instrumentation;
 import android.webkit.WebView;
+import android.net.Uri;
 import android.os.SystemClock;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -76,9 +77,9 @@ public class WorkspaceTest {
         directVault.callAttr("unlock", "disposable-android-direct-password",
             new com.chaquo.python.Kwarg("create", true));
         directVault.callAttr("lock");
-        String[] location = entry.callAttr("start", folder.getAbsolutePath()).toString().split("/#", 2);
+        String[] location = entry.callAttr("start", folder.getAbsolutePath(), context).toString().split("/#", 2);
         try {
-            assertTrue(request(location[0],location[1],"/",null).contains("Memory map"));
+            assertTrue(request(location[0],location[1],"/",null).contains("Memory Map"));
             assertTrue(request(location[0],location[1],"/api/status",null).contains("false"));
             String account = request(location[0],location[1],"/api/account",null);
             assertTrue("Bundled Android HTTPS must reach Google provider settings", new org.json.JSONObject(account).getBoolean("googleAvailable"));
@@ -88,6 +89,28 @@ public class WorkspaceTest {
             assertTrue(request(location[0],location[1],"/api/notes",null).contains("Sign in with Google"));
         } finally { entry.callAttr("stop"); }
         verifyNativeWindow(context);
+    }
+
+    @Test public void accountSessionIsEncryptedAndCanBeReadAfterReopening() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String slot = "test-" + System.nanoTime();
+        AccountSessionStore first = new AccountSessionStore(context, slot);
+        String synthetic = "{\"refresh\":\"synthetic-session-fixture\"}";
+        try {
+            first.write(synthetic);
+            String stored = context.getSharedPreferences("account_session", Context.MODE_PRIVATE).getString(slot, "");
+            assertFalse(stored.isEmpty());
+            assertFalse(stored.contains("synthetic-session-fixture"));
+            AccountSessionStore reopened = new AccountSessionStore(context, slot);
+            assertEquals(synthetic, reopened.read());
+            reopened.clear();
+            assertNull(first.read());
+        } finally {
+            first.clear();
+        }
+        Intent handoff = new Intent(Intent.ACTION_VIEW, Uri.parse("memorymap://open"))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.getPackageName());
+        assertEquals(MainActivity.class.getName(), handoff.resolveActivity(context.getPackageManager()).getClassName());
     }
 
     private static String evaluate(Instrumentation runner, WebView view, String script) throws Exception {

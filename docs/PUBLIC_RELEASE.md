@@ -9,7 +9,7 @@ hosts download and privacy pages.
 - Website: https://memory-map-ecru.vercel.app/
 - Source and releases: https://github.com/N-Muhammadjonov/memory-map
 - Anonymous analytics and submitted feedback: Cloudflare Worker and D1.
-- Optional identity: a separate Supabase Auth project; this is independent of the
+- Verified Google identity: a separate Supabase Auth project; this is independent of the
   encrypted local vault. Do not use an existing unrelated application database.
 
 Public defaults are bundled in build_config.py. These **repository variables** may override them after verifying the corresponding service:
@@ -27,7 +27,12 @@ and allowlisted loopback callback
 `http://127.0.0.1:*/account/callback**`. The app uses a random, expiring
 one-time nonce and PKCE. Account passwords never travel through the analytics service. The owner’s short-lived
 access token is sent only to the official Worker when requesting owner statistics;
-it is verified against Supabase and is never stored. Verified Google sign-in is mandatory before vault creation or unlock. The primary sign-in link opens the system browser directly. The app bundles public CA roots for verified HTTPS on all platforms, including systems without the Python build host certificate store. Vault locking keeps the current in-memory account session; sign-out and session expiry lock the vault. Tokens are not persisted. Google sign-in does not synchronize notes.
+it is verified against Supabase. The access token is kept in memory. Verified Google sign-in is mandatory before vault creation or unlock. The primary sign-in link opens the system browser directly. The app bundles public CA roots for verified HTTPS on all platforms, including systems without the Python build host certificate store. Successful sign-in saves the rotating refresh credential in the platform credential store
+(macOS Keychain, Windows Credential Manager, Linux Secret Service or Android Keystore-backed storage).
+Quit and reopen to return directly to the password screen. The encrypted vault still locks when the app quits.
+An existing local account can unlock the vault during temporary connectivity problems.
+The account service is checked again when available. Explicit sign-out clears the saved session and locks the vault.
+Desktop Linux requires an unlocked Secret Service provider for persistent sign-in. Google sign-in does not synchronize notes.
 
 ## Owner statistics
 

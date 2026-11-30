@@ -1,6 +1,7 @@
 """Regression coverage for portable TLS, single-click OAuth and safe retry."""
 from __future__ import annotations
 
+from http.cookiejar import CookieJar
 import io
 import json
 import os
@@ -13,7 +14,7 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPCookieProcessor, Request, build_opener, urlopen
 
 from account_auth import AccountClient
 from app import Server
@@ -27,6 +28,19 @@ ORIGIN = "http://127.0.0.1:48199"
 def nonce_for(url: str) -> str:
     redirect = parse_qs(urlsplit(url).query)["redirect_to"][0]
     return parse_qs(urlsplit(redirect).query)["nonce"][0]
+
+
+class MemoryStore:
+    value = None
+
+    def read(self):
+        return self.value
+
+    def write(self, value):
+        self.value = value
+
+    def clear(self):
+        self.value = None
 
 
 class GoogleSignInTests(unittest.TestCase):
@@ -102,6 +116,9 @@ class GoogleSignInTests(unittest.TestCase):
     def test_callback_removes_code_from_address_and_reports_error_in_app(self) -> None:
         with tempfile.TemporaryDirectory() as folder, Server(Vault(Path(folder)/"test.xotira"), None, account=self.account) as server:
             server.telemetry.endpoint = ""
+            activation = []
+            server.raise_workspace = lambda: activation.append(True)
+            browser = build_opener(HTTPCookieProcessor(CookieJar()))
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             def status() -> dict:
@@ -118,9 +135,21 @@ class GoogleSignInTests(unittest.TestCase):
                 self.assertIn("connect", retry["googleLogin"]["message"])
                 self.assertNotEqual(login["url"], retry["googleLogin"]["url"])
                 callback = parse_qs(urlsplit(retry["googleLogin"]["url"]).query)["redirect_to"][0]
-                with urlopen(callback+"&code=valid-fixture", timeout=5) as response:
+                with browser.open(callback+"&code=valid-fixture", timeout=5) as response:
                     self.assertTrue(response.url.endswith("/account/result/success"))
-                    self.assertIn(b"Account connected", response.read())
+                    html = response.read().decode()
+                    self.assertIn("Account connected", html)
+                    self.assertIn("Open Memory Map", html)
+                    self.assertNotIn(server.token, html)
+                    handoff = html.split('href="/account/open?', 1)[1].split('"', 1)[0]
+                with self.assertRaises(HTTPError) as no_cookie:
+                    urlopen(server.origin + "/account/open?" + handoff, timeout=5)
+                self.assertEqual(no_cookie.exception.code, 400)
+                with browser.open(server.origin + "/account/open?" + handoff, timeout=5) as response:
+                    self.assertTrue(response.url.endswith("/account/result/opened"))
+                self.assertEqual(activation, [True])
+                with self.assertRaises(HTTPError):
+                    browser.open(server.origin + "/account/open?" + handoff, timeout=5)
                 self.assertTrue(status()["authenticated"])
                 self.assertFalse(status()["unlocked"])
             finally:
@@ -139,6 +168,47 @@ class GoogleSignInTests(unittest.TestCase):
         self.account.expires_at = time.monotonic()-1
         self.assertFalse(self.account.authorized())
         self.assertFalse(self.account.google_session)
+
+    def test_saved_session_refreshes_across_restarts_and_logout_clears_it(self) -> None:
+        store = MemoryStore()
+        self.account.session_store = store
+        self.account.finish_google(nonce_for(self.account.google_login(ORIGIN)["url"]), "valid-fixture")
+        self.assertNotIn("synthetic-token", store.value)
+
+        def restart(transport):
+            return AccountClient(self.account.url, self.account.key, self.account.site_url,
+                                 transport=transport, session_store=store,
+                                 providers_transport=self.account.providers_transport)
+
+        def offline(*_args):
+            raise VaultError("Network unavailable", 503)
+
+        restored = restart(offline)
+        self.assertTrue(restored.authorized())
+        self.assertEqual(restored.user["email"], self.payload["user"]["email"])
+        self.assertEqual(restored.access_token, "")
+        self.assertFalse(restored.status()["owner"])
+        self.assertEqual(restored.google_login(ORIGIN)["url"], "")
+
+        refreshed = restart(lambda *_: {**self.payload, "refresh_token": "next-refresh"})
+        self.assertTrue(refreshed.authorized())
+        self.assertIn("next-refresh", store.value)
+        refreshed.sign_out()
+        self.assertIsNone(store.value)
+        self.assertFalse(restart(offline).authorized())
+
+    def test_revoked_session_is_removed(self) -> None:
+        store = MemoryStore()
+        self.account.session_store = store
+        self.account.finish_google(nonce_for(self.account.google_login(ORIGIN)["url"]), "valid-fixture")
+
+        def revoked(*_args):
+            raise VaultError("Refresh token revoked", 400)
+
+        restarted = AccountClient(self.account.url, self.account.key, self.account.site_url,
+                                  transport=revoked, session_store=store)
+        self.assertFalse(restarted.authorized())
+        self.assertIsNone(store.value)
 
     def test_transport_reports_tls_and_provider_code_without_secret_payload(self) -> None:
         with patch("account_auth.verified_opener") as opener:

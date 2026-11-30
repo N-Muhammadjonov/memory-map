@@ -42,7 +42,7 @@ public final class VaultService extends Service {
             try {
                 if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
                 String address = Python.getInstance().getModule("android_entry")
-                    .callAttr("start", getFilesDir().getAbsolutePath()).toString();
+                    .callAttr("start", getFilesDir().getAbsolutePath(), getApplicationContext()).toString();
                 if (!stopping) url = address;
             } catch (Exception error) {
                 failed = true;

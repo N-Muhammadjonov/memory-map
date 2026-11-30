@@ -684,10 +684,6 @@ Object.assign(DICT.ru, {
 });
 
 const ID_MAP = {
-  "nav-home": "nav-home",
-  "nav-map": "nav-map", "nav-mind": "nav-mind", "nav-db": "nav-db",
-  "nav-calendar": "nav-calendar", "nav-roadmaps": "nav-roadmaps", "daily-note": "daily-note",
-  "study-vault": "study-vault", "open-templates": "open-templates", "show-files": "show-files",
   "tab-map": "tab-map", "tab-db": "tab-db",
   "share-note": "share-note", "study-note": "study-note", "note-history": "note-history",
   "draw-note": "draw-note", "voice-note": "voice-note", "trash": "trash", "lock": "lock",
