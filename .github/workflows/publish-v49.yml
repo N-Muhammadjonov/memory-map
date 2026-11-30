@@ -1,0 +1,67 @@
+name: Publish verified Memory Map v49
+
+on:
+  push:
+    branches: [release/publish-v49]
+    paths: [.github/workflows/publish-v49.yml]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'N-Muhammadjonov/memory-map'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_COMMIT: 005d38b53cd2b205edf93ff77c41193438090669
+      BUILD_RUN: '46376548157'
+    steps:
+      - name: Wait for the official main build
+        run: |
+          set -euo pipefail
+          gh run watch "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" |
+            jq -e --arg commit "$RELEASE_COMMIT" '
+              .head_sha == $commit and .head_branch == "main" and
+              .event == "push" and .conclusion == "success"
+            ' >/dev/null
+      - name: Verify assets and publish v49
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -e --arg commit "$RELEASE_COMMIT" '
+              map(select(.tag_name == "v49" and .target_commitish == $commit)) |
+              if length == 1 then .[0] else error("Expected one matching v49 release") end
+            ' > draft.json
+          git_assets=(
+            MemoryMap-android.apk
+            MemoryMap-linux-arm64.bin MemoryMap-linux-arm64.tar.gz
+            MemoryMap-linux-x64.bin MemoryMap-linux-x64.tar.gz
+            MemoryMap-macos-arm64.bin MemoryMap-macos-arm64.dmg
+            MemoryMap-macos-x64.bin MemoryMap-macos-x64.dmg
+            MemoryMap-windows-x64.exe
+          )
+          printf '%s\n' "${git_assets[@]}" SHA256SUMS.txt | LC_ALL=C sort > expected.txt
+          jq -r '.assets[] | select(.state == "uploaded" and .size > 0) | .name' draft.json |
+            LC_ALL=C sort > uploaded.txt
+          diff -u expected.txt uploaded.txt
+          manifest_id=$(jq -e '.assets[] | select(.name == "SHA256SUMS.txt") | .id' draft.json)
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$manifest_id" > SHA256SUMS.txt
+          jq -r '.assets[] | select(.name != "SHA256SUMS.txt") |
+            (.digest | sub("^sha256:"; "")) + "  " + .name' draft.json |
+            LC_ALL=C sort > asset-digests.txt
+          LC_ALL=C sort SHA256SUMS.txt > expected-digests.txt
+          diff -u expected-digests.txt asset-digests.txt
+          if jq -e '.draft' draft.json >/dev/null; then
+            id=$(jq -er '.id' draft.json)
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -F draft=false -f make_latest=true -f name='Memory Map v49' |
+              jq -e 'select(.tag_name == "v49" and .draft == false and .prerelease == false) | .html_url'
+          else
+            jq -r '.html_url' draft.json
+          fi
