@@ -14,6 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from account_session import SessionStore
 from secure_transport import verified_opener
 from vault import VaultError
 from telemetry import VERSION
@@ -27,7 +28,7 @@ class NoRedirect(HTTPRedirectHandler):
 class AccountClient:
     def __init__(self, url: str, key: str, site_url: str, *, transport: Callable | None = None,
                  owner_transport: Callable | None = None, usage_transport: Callable | None = None,
-                 providers_transport: Callable | None = None):
+                 providers_transport: Callable | None = None, session_store: SessionStore | None = None):
         self.url = url.rstrip("/")
         self.key = key
         parts = urlsplit(self.url)
@@ -40,8 +41,10 @@ class AccountClient:
         self.owner_transport = owner_transport or self._request_owner
         self.usage_transport = usage_transport or self._request_usage
         self.providers_transport = providers_transport or self._request_providers
+        self.session_store = session_store
         self._provider_cache: tuple[float, bool] | None = None
         self.reset()
+        self._restore_session()
 
     def reset(self) -> None:
         self.user: dict[str, str] = {}
@@ -55,12 +58,50 @@ class AccountClient:
         self.refresh_token = ""
         self.expires_at = 0.0
         self.refresh_retry_at = 0.0
+        self.session_saved = False
+        self.storage_warning = ""
+
+    def _restore_session(self) -> None:
+        if not self.session_store or not self.configured:
+            return
+        try:
+            raw = self.session_store.read()
+            if not raw:
+                return
+            record = json.loads(raw)
+            if not isinstance(record, dict) or not all(
+                isinstance(record.get(key), str) and record[key] for key in ("id", "email", "refresh")
+            ):
+                self.session_store.clear()
+                return
+            self.user = {"id": record["id"], "email": record["email"]}
+            self.refresh_token = record["refresh"]
+            self.google_session = self.session_saved = True
+        except Exception:
+            # Platform storage is optional on systems without a key store.
+            self.storage_warning = "Secure account storage is unavailable. Sign-in may be required after quitting."
+
+    def _save_session(self) -> None:
+        if not self.session_store:
+            return
+        try:
+            self.session_store.write(json.dumps({**self.user, "refresh": self.refresh_token}))
+        except Exception:
+            self.storage_warning = "Could not save your sign-in securely. Sign-in may be required after quitting."
+        else:
+            self.session_saved = True
+            self.storage_warning = ""
 
     def authorized(self) -> bool:
-        if not self.google_session or not self.access_token:
+        if not self.google_session:
             return False
         now = time.monotonic()
-        if now < self.expires_at - 30 or (now < self.expires_at and now < self.refresh_retry_at):
+        if self.access_token and now < self.expires_at - 30:
+            return True
+        if now < self.refresh_retry_at and (self.session_saved or now < self.expires_at):
+            if now >= self.expires_at:
+                self.access_token = ""
+                self.is_owner = False
             return True
         if self.refresh_token:
             try:
@@ -69,13 +110,24 @@ class AccountClient:
                 if isinstance(user, dict) and user.get("id") == self.user.get("id") and self._accept_google(result):
                     return True
             except VaultError as error:
-                # A temporary connection error does not invalidate a still-valid
-                # access token. Retry briefly, but never authorize past expiry.
-                if error.status in (429, 503) and time.monotonic() < self.expires_at:
-                    self.refresh_retry_at = min(self.expires_at, time.monotonic()+5)
-                    return True
+                if error.status in (429, 503):
+                    now = time.monotonic()
+                    if self.session_saved:
+                        self.refresh_retry_at = now + 30
+                        if now >= self.expires_at:
+                            self.access_token = ""
+                            self.is_owner = False
+                        return True
+                    if now < self.expires_at:
+                        self.refresh_retry_at = min(self.expires_at, now + 5)
+                        return True
             except (TypeError, ValueError):
                 pass
+        if self.session_saved and self.session_store:
+            try:
+                self.session_store.clear()
+            except Exception:
+                pass  # The provider already rejected this credential.
         self.reset()
         self.message = "Your Google session expired. Sign in again."
         return False
@@ -98,6 +150,7 @@ class AccountClient:
         self.refresh_token = refresh
         self.expires_at = time.monotonic() + lifetime
         self.refresh_retry_at = 0.0
+        self._save_session()
         return True
 
     def status(self) -> dict[str, Any]:
@@ -110,7 +163,7 @@ class AccountClient:
                 self.is_owner = False
         return {"configured": self.configured, "user": self.user.copy(),
                 "message": self.message, "owner": self.is_owner, "authenticated": self.google_session,
-                "googleAvailable": self.google_available()}
+                "storageWarning": self.storage_warning, "googleAvailable": self.google_available()}
 
     def _require(self) -> None:
         if not self.configured:
@@ -297,7 +350,7 @@ class AccountClient:
 
     def finish_google(self, nonce: str, code: str, *, provider_error: str = "") -> bool:
         pending = self.oauth
-        if not pending or not nonce or not secrets.compare_digest(nonce, pending[0]):
+        if not pending or not nonce or not nonce.isascii() or not secrets.compare_digest(nonce, pending[0]):
             # A stale or foreign callback must not cancel the current attempt.
             raise VaultError("This sign-in attempt is no longer active. Return to Memory map.", 400)
         self.oauth = None
@@ -321,6 +374,11 @@ class AccountClient:
         return True
 
     def sign_out(self) -> dict[str, Any]:
+        if self.session_saved and self.session_store:
+            try:
+                self.session_store.clear()
+            except Exception:
+                raise VaultError("Could not clear the saved Google session. Unlock your system credential store and try again.", 503) from None
         token = self.access_token
         self.reset()
         if token:

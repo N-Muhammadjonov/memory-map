@@ -20,7 +20,7 @@ import webbrowser
 import zipfile
 from datetime import datetime
 from http import HTTPStatus
-from http.cookies import SimpleCookie
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, RLock, Thread
@@ -41,6 +41,7 @@ import settings
 from telemetry import VERSION, Telemetry, check_for_updates
 from update_manager import UpdateManager
 from account_auth import AccountClient
+from account_session import DesktopSessionStore, SessionStore
 from voice_service import VoiceService
 from account_transfer import MAX_TRANSFER_PAYLOAD, build_encrypted_transfer_zip, import_encrypted_transfer_zip
 from public_share import (
@@ -73,6 +74,7 @@ STATIC = {
     "/i18n.js": ("i18n.js", "text/javascript"),
     "/home.js": ("home.js", "text/javascript"),
     "/tour.js": ("tour.js", "text/javascript"),
+    "/account-result.css": ("account-result.css", "text/css"),
     "/styles.css": ("styles.css", "text/css"),
     "/trash-drop.js": ("trash-drop.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
@@ -192,10 +194,12 @@ def add_markdown(vault: Vault, archive: zipfile.ZipFile, prefix: str = "") -> No
         archive.writestr(prefix + path, text)
 
 
-def configured_account() -> AccountClient:
-    return AccountClient(os.environ.get("XOTIRA_AUTH_URL") or build_config.AUTH_URL,
-                         os.environ.get("XOTIRA_AUTH_KEY") or build_config.AUTH_KEY,
-                         build_config.AUTH_SITE_URL)
+def configured_account(vault_path: Path | None = None, *, session_store: SessionStore | None = None) -> AccountClient:
+    auth_url = os.environ.get("XOTIRA_AUTH_URL") or build_config.AUTH_URL
+    if session_store is None and vault_path is not None:
+        session_store = DesktopSessionStore(auth_url, vault_path)
+    return AccountClient(auth_url, os.environ.get("XOTIRA_AUTH_KEY") or build_config.AUTH_KEY,
+                         build_config.AUTH_SITE_URL, session_store=session_store)
 
 
 class Server(ThreadingHTTPServer):
@@ -207,6 +211,9 @@ class Server(ThreadingHTTPServer):
         self.updater = UpdateManager(default_vault().parent / "updates",
                                      os.environ.get("XOTIRA_GITHUB_REPO") or build_config.GITHUB_REPO, VERSION)
         self.account = account if account is not None else configured_account()
+        self.account_return: tuple[str, float] | None = None
+        self.raise_workspace: Callable[[], None] | None = None
+        self.android_handoff = False
         self.voice = VoiceService()
         self.token = secrets.token_urlsafe(32)
         self.public_cookie_secret = secrets.token_urlsafe(32)
@@ -264,7 +271,8 @@ class Server(ThreadingHTTPServer):
         if not status["unlocked"] and self.agent_enabled:
             self.close_agent_access()
         return {**status, "exists": status["exists"] if authenticated else False, "authenticated": authenticated,
-                "accountEmail": self.account.user.get("email", "") if authenticated else ""}
+                "accountEmail": self.account.user.get("email", "") if authenticated else "",
+                "storageWarning": self.account.storage_warning if authenticated else ""}
 
     def restore_backup_status(self) -> None:
         stored = settings.load(self.vault, "backup_status", {})
@@ -452,38 +460,9 @@ class Handler(BaseHTTPRequestHandler):
             api = route.startswith("/api/")
             agent_route = route.startswith("/api/agent/") and route != "/api/agent/config"
             self.check_request(api=api, agent_route=agent_route)
-            if route == "/account/callback" and self.command == "GET":
-                query = parse_qs(parts.query, keep_blank_values=True)
-                # Always clear the one-use code from the visible URL. Never display
-                # provider payloads or tokens on a public loopback callback page.
-                result = "error"
-                try:
-                    def one(key: str) -> str:
-                        values = query.get(key, [])
-                        return values[0] if len(values) == 1 else ""
-                    with self.server.mutex:
-                        self.server.account.finish_google(one("nonce"), one("code"),
-                                                          provider_error=one("error"))
-                    result = "success"
-                except VaultError:
-                    # A valid pending attempt records a safe error for the app's
-                    # status poll; stale callbacks do not overwrite newer attempts.
-                    pass
-                self.start_response(303, 0, "text/html; charset=utf-8",
-                                    extra_headers=[("Location", "/account/result/" + result)])
-                return
-            if route in {"/account/result/success", "/account/result/error"} and self.command == "GET":
-                with self.server.mutex:
-                    connected = route.endswith("/success") and self.server.account.authorized()
-                title = "Account connected" if connected else "Sign-in could not finish"
-                detail = ("Return to the original Memory map window. Your workspace password will be requested there."
-                          if connected else "Return to Memory map for details, then click Sign in with Google again.")
-                content = ("<!doctype html><html lang='en'><meta charset='utf-8'>"
-                           "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                           "<title>Memory map</title><main><h1>" + title +
-                           "</h1><p>" + detail + "</p><p>You may close this browser tab.</p></main></html>").encode("utf-8")
-                self.start_response(200, len(content), "text/html; charset=utf-8")
-                self.wfile.write(content)
+            if self.command == "GET" and route in {"/account/callback", "/account/open",
+                    "/account/result/success", "/account/result/error", "/account/result/opened"}:
+                self.handle_account_browser(route, parse_qs(parts.query, keep_blank_values=True))
                 return
             if not api and self.command == "GET":
                 asset = STATIC.get(route)
@@ -633,6 +612,74 @@ class Handler(BaseHTTPRequestHandler):
             print(f"Xotira: {type(error).__name__}", file=sys.stderr)
             self.write_json({"error": "The operation failed. Check the vault, available disk space, and backup."}, 500)
 
+    def handle_account_browser(self, route: str, query: dict[str, list[str]]) -> None:
+        def one(key: str) -> str:
+            values = query.get(key, [])
+            return values[0] if len(values) == 1 else ""
+
+        if route == "/account/callback":
+            # Remove Google's one-time code from the address bar before drawing a page.
+            headers = []
+            with self.server.mutex:
+                nonce = one("nonce")
+                active = self.server.account.oauth
+                recognized = active and nonce.isascii() and secrets.compare_digest(active[0], nonce)
+                try:
+                    self.server.account.finish_google(nonce, one("code"), provider_error=one("error"))
+                    result = "success"
+                except VaultError:
+                    result = "error"
+                if recognized:
+                    key = secrets.token_urlsafe(24)
+                    self.server.account_return = (key, time.monotonic() + 300)
+                    headers.append(("Set-Cookie", f"memory_map_return={key}; HttpOnly; SameSite=Lax; Path=/account/; Max-Age=300"))
+            headers.append(("Location", "/account/result/" + result))
+            self.start_response(303, 0, "text/html; charset=utf-8", extra_headers=headers)
+            return
+
+        try:
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get("memory_map_return")
+        except CookieError:
+            cookie = None
+        with self.server.mutex:
+            pending = self.server.account_return
+            key = cookie.value if cookie and pending and time.monotonic() < pending[1] and (
+                cookie.value.isascii() and secrets.compare_digest(pending[0], cookie.value)
+            ) else ""
+            focus = self.server.raise_workspace
+            if route == "/account/open":
+                requested = one("handoff")
+                if not key or not requested.isascii() or not secrets.compare_digest(key, requested) or focus is None:
+                    raise VaultError("This return link has expired. Open the Memory Map window to continue.", 400)
+                self.server.account_return = None
+            connected = route.endswith("/success") and self.server.account.authorized()
+        if route == "/account/open":
+            focus()
+            self.start_response(303, 0, "text/html; charset=utf-8", extra_headers=[("Location", "/account/result/opened")])
+            return
+
+        opened = route.endswith("/opened")
+        title = "Account connected" if connected else "Memory Map requested" if opened else "Sign-in could not finish"
+        if connected:
+            detail = "Continue in Memory Map to unlock your encrypted workspace."
+        elif opened:
+            detail = "If the window stays behind your browser, switch to Memory Map from your taskbar or Dock."
+        else:
+            detail = "Open Memory Map for details and to restart sign-in."
+        action = ""
+        if not opened:
+            if self.server.android_handoff:
+                action = '<a class="continue" href="memorymap://open">Open Memory Map <span aria-hidden="true">↗</span></a>'
+            elif key and focus is not None:
+                action = f'<a class="continue" href="/account/open?handoff={key}">Open Memory Map <span aria-hidden="true">↗</span></a>'
+        content = (f'<!doctype html><html lang="en"><meta charset="utf-8">'
+                   '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                   f'<title>{title} · Memory Map</title><link rel="stylesheet" href="/account-result.css">'
+                   '<main><img src="/assets/memory-map.svg" alt="" width="48" height="48">'
+                   f'<h1>{title}</h1><p>{detail}</p>{action}</main></html>').encode("utf-8")
+        self.start_response(200, len(content), "text/html; charset=utf-8")
+        self.wfile.write(content)
+
     def handle_api(self, route: str, query: dict[str, list[str]], body: dict[str, Any]) -> None:
         vault = self.server.vault
         post = self.command == "POST"
@@ -656,6 +703,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise VaultError("Sign out before changing accounts.", 409)
                 self.write_json({"url": account.begin_google(self.server.origin)})
             elif body.get("action") == "sign-out":
+                self.server.account_return = None
                 vault.lock()
                 self.server.voice.cancel()
                 self.server.ai.reset()
@@ -1332,7 +1380,8 @@ def main() -> None:
                 restore_snapshot(args.restore_zip.expanduser().resolve(), path)
             print(f"Restored: {path}", flush=True)
             return
-        with vault.process_lock(), Server(vault, backup_dir, port=args.port, ai_developer=args.ai_dev) as server:
+        with vault.process_lock(), Server(vault, backup_dir, port=args.port, ai_developer=args.ai_dev,
+                                                account=configured_account(path)) as server:
             url = f"{server.origin}/#{server.token}"
             print(f"Memory map is running: {url}\nClose this window to quit.", flush=True)
             print(f"AI Brain API: {server.origin}/api/agent/health", flush=True)
@@ -1348,7 +1397,8 @@ def main() -> None:
                     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
                     thread.start()
                     try:
-                        run_window(url, prepare_close=server.prepare_native_close)
+                        run_window(url, prepare_close=server.prepare_native_close,
+                                   on_handoff_ready=lambda focus: setattr(server, "raise_workspace", focus))
                     except NativeWindowError as error:
                         raise VaultError(str(error)) from error
                     finally:

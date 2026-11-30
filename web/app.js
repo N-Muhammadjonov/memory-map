@@ -2080,6 +2080,9 @@ async function download(path, fallback, saveFirst = true) {
 async function updateStatus() {
   const metadata = await request("/status");
   renderProfileAvatar(metadata.accountEmail || "");
+  const warning = $("gate-session-warning");
+  warning.textContent = metadata.storageWarning || "";
+  warning.hidden = !metadata.storageWarning;
   if (metadata.authenticated !== state.accountAuthenticated) {
     showGate(metadata);
     if (!metadata.authenticated) renderGoogleLogin(metadata.googleLogin);
@@ -3915,7 +3918,7 @@ async function refreshAccount() {
   if (session !== state.session || !profileSettings.open) return;
   const email = data.authenticated ? data.user?.email || "" : "";
   renderProfileAvatar(email);
-  $("account-status").textContent = email ? "Signed in as " + email : "Sign in with Google.";
+  $("account-status").textContent = email ? ["Signed in as " + email, data.storageWarning].filter(Boolean).join(" ") : "Sign in with Google.";
   $("account-signout").hidden = !data.authenticated;
   $("account-owner-stats").hidden = !data.authenticated || data.owner !== true;
 }
@@ -3963,7 +3966,7 @@ function renderGoogleLogin(login) {
   button.tabIndex = 0;
   $("google-gate-status").textContent = state.googleClickUrl === url
     ? "Google sign-in opened in your browser. Return here when finished, or click again to retry."
-    : login.message || "Your notes and vault password stay on this device.";
+    : login.message || "";
 }
 $("gate-google").addEventListener("click", event => {
   const button = $("gate-google");
@@ -3982,12 +3985,16 @@ $("gate-google").addEventListener("keydown", event => {
     $("gate-google").click();
   }
 });
-$("account-signout").addEventListener("click", () => void run(async () => {
+async function signOut() {
   await flush();
   await request("/account", {body: {action: "sign-out"}});
   showGate({exists: false, authenticated: false, message: "Signed out. Sign in with Google to continue."});
   await updateStatus();
-}));
+}
+$("account-signout").addEventListener("click", () => void run(signOut));
+$("gate-signout").addEventListener("click", () => {
+  void signOut().catch(error => gateError(error.message));
+});
 
 // Render only server-authorized aggregate data. Use text nodes, never HTML from the service.
 let ownerStatsSequence = 0;

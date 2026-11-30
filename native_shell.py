@@ -8,6 +8,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 CloseRequest = Callable[[Callable[[str], None]], bool]
+HandoffRegistration = Callable[[Callable[[], None]], None]
 
 
 class NativeWindowError(RuntimeError):
@@ -31,13 +32,14 @@ def external_url(url: str) -> bool:
         return False
 
 
-def run_window(url: str, *, loaded: Callable | None = None, prepare_close: CloseRequest | None = None) -> None:
+def run_window(url: str, *, loaded: Callable | None = None, prepare_close: CloseRequest | None = None,
+               on_handoff_ready: HandoffRegistration | None = None) -> None:
     origin = local_origin(url)
     try:
         if sys.platform.startswith("linux"):
-            _run_qt(url, origin, loaded, prepare_close)
+            _run_qt(url, origin, loaded, prepare_close, on_handoff_ready)
         else:
-            _run_platform_webview(url, loaded, prepare_close)
+            _run_platform_webview(url, loaded, prepare_close, on_handoff_ready)
     except NativeWindowError:
         raise
     except ImportError as exc:
@@ -62,7 +64,8 @@ def _require_webview2() -> None:
     raise NativeWindowError("Microsoft Edge WebView2 Runtime is required. Install it from https://developer.microsoft.com/microsoft-edge/webview2/ and reopen Memory Map.")
 
 
-def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: CloseRequest | None) -> None:
+def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: CloseRequest | None,
+                          on_handoff_ready: HandoffRegistration | None) -> None:
     import webview
 
     if sys.platform == "win32":
@@ -77,11 +80,31 @@ def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: Clos
     })
     window = webview.create_window("Memory Map", url, width=1250, height=850,
                                    min_size=(360, 450), text_select=True, zoomable=True,
-                                   background_color="#18191e")
+                                   background_color="#121117")
     if window is None:
         raise NativeWindowError("The desktop window could not be created.")
     if loaded is not None:
         window.events.loaded += lambda: loaded(window)
+    if on_handoff_ready is not None:
+        def show_workspace() -> None:
+            if sys.platform == "darwin":
+                from AppKit import NSApplication
+                from PyObjCTools.AppHelper import callAfter
+
+                def activate() -> None:
+                    app = NSApplication.sharedApplication()
+                    app.activateIgnoringOtherApps_(True)
+                    if app.mainWindow() is not None:
+                        app.mainWindow().deminiaturize_(None)
+                        app.mainWindow().makeKeyAndOrderFront_(None)
+                    else:
+                        window.show()
+
+                callAfter(activate)
+            else:
+                window.show()
+
+        on_handoff_ready(show_workspace)
     if prepare_close is not None:
         closing = False
         allowed = False
@@ -115,7 +138,8 @@ def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: Clos
                   debug=False, private_mode=True)
 
 
-def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: CloseRequest | None) -> None:
+def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: CloseRequest | None,
+            on_handoff_ready: HandoffRegistration | None) -> None:
     from PySide6.QtCore import QObject, QUrl, Signal
     from PySide6.QtGui import QDesktopServices, QIcon
     from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
@@ -128,6 +152,7 @@ def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: Close
     class CloseSignals(QObject):
         script = Signal(str)
         completed = Signal(bool)
+        handoff = Signal()
 
     class WorkspaceWindow(QMainWindow):
         def __init__(self):
@@ -136,6 +161,13 @@ def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: Close
             self.allowed = False
             self.signals = CloseSignals(self)
             self.signals.completed.connect(self.complete_close)
+            self.signals.handoff.connect(self.show_workspace)
+
+        def show_workspace(self):
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
         def closeEvent(self, event):
             if prepare_close is None or self.allowed:
@@ -231,6 +263,8 @@ def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: Close
         page.loadFinished.connect(lambda ok: loaded(view) if ok else None)
     view.setUrl(QUrl(url))
     window.show()
+    if on_handoff_ready is not None:
+        on_handoff_ready(window.signals.handoff.emit)
     app.exec()
     # Release the private profile after its page, not before.
     view.setPage(QWebEnginePage(view))
