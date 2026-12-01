@@ -1,4 +1,4 @@
-# Memory map v50 (kod nomi: Xotira)
+# Memory map v51 (kod nomi: Xotira)
 
 Xotira shifrlangan mahalliy omborda Markdown qaydlar, biriktirmalar, vazifalar va bog‘lanishlarni saqlaydi. Qaydlarni muharrir, jadval, Kanban, galereya, taqvim yoki xaritada oching.
 
@@ -8,16 +8,18 @@ Visit [Memory map](https://memory-map-ecru.vercel.app/) or [GitHub Releases](htt
 
 Memory Map opens in its own application window on macOS, Windows, Linux and Android. Google sign-in and external website links may open the system browser; your notes remain in the app. Windows requires the Microsoft WebView2 Runtime. The encrypted vault remains on the user's device. Google sign-in is required before creating or unlocking your vault. The vault password and notes remain entirely local. After the first Google sign-in, quitting and reopening keeps the account connected. The vault still needs its own password. Signing out removes the saved Google session and locks the vault. Voice dictation uses OS speech recognition on macOS, Windows and Android, and bundled offline English recognition on Linux. The OS speech service may process audio. Updates can be enabled from the Updates menu. A downloaded binary is checked against the official release SHA-256 digest before it opens on the next launch.
 
-## v50 desktop and editor
+## v51 desktop and editor
 
 Use the packaged **MemoryMap-windows-x64.exe** (double-click, no console) or the macOS **.dmg** (drag the app to Applications, then open it). The source launch scripts below are for development only; with no arguments they detach the normal desktop launch after dependency setup. Explicit command-line modes remain in the terminal. Your existing encrypted vault stays in the same location. The note toolbar displays actual selected point sizes, including mixed sizes; attached documents can be previewed inside the note; page covers now span the workspace with selectable themes and icons. The original file remains downloadable. Office previews are read-only, not a complete Word/Excel editor.
+
+V51 keeps sidebar search, branding and bottom actions fixed while the middle scrolls. Narrow windows move secondary controls into More menus and use dismissible side panels. English spelling in the rich note editor uses an offline word list, with non-destructive red underlines; proper names or specialised terms may be flagged. Note attachments can be moved to Trash and restored. There are 28 built-in templates and 40 themed covers, both with searchable galleries.
 
 ## Mac’da ishga tushirish (source archive)
 
 ZIP Downloads ichida ochilgan bo‘lsa, Terminalda quyidagi to‘liq yo‘l bilan ishga tushiring.
 
 ```sh
-sh "$HOME/Downloads/memory-map-v50/start.command"
+sh "$HOME/Downloads/memory-map-v51/start.command"
 ```
 
 ZIP boshqa joyda ochilgan bo‘lsa, Terminalga sh va bitta bo‘sh joy yozing, Finder’dan start.command faylini Terminalga sudrab tashlang va Enter bosing.

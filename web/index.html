@@ -84,6 +84,7 @@
         <kbd>⌘K</kbd>
       </button>
 
+      <div class="library-scroll" id="library-scroll">
       <nav class="side-nav" aria-label="Main navigation">
         <button id="nav-home" type="button" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-6h6v6"/></svg><span data-i18n="nav-home">Home</span></button>
         <button id="nav-map" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m7.3 10.8 8.3-4.5m-8.3 7 8.3 4.5"/></svg><span data-i18n="nav-map">3D graph</span></button>
@@ -124,6 +125,7 @@
         <ul class="compact-list local-files" id="all-files"></ul>
       </div>
 
+      </div><!-- library-scroll -->
       <div class="sidebar-bottom">
         <label class="side-foot-btn" id="folder-picker" title="Import a vault or folder"><span data-i18n="import-btn">Import</span>
           <input id="folder-input" type="file" webkitdirectory aria-label="Import vault folder">
@@ -157,7 +159,7 @@
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
-          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Uses your browser’s English dictionary">
+          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling locally, including in the desktop app">
             <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
           </div></details>
@@ -263,7 +265,12 @@
       <!-- Note workspace -->
       <article class="reading" id="reading-panel" hidden>
         <header class="note-bar">
-          <p id="reader-path" class="page-path"></p>
+          <div class="note-bar-meta">
+            <p id="reader-path" class="page-path">Notes</p>
+            <span id="note-stats" class="note-stats"></span>
+            <span id="saved" class="saved-dot" aria-live="polite"></span>
+            <button class="ghost-btn" id="reload-note" type="button" hidden>Reload</button>
+          </div>
           <div class="note-bar-right">
             <button id="note-undo" type="button" class="icon-btn" title="Undo (⌘Z)" aria-label="Undo" disabled>↶</button>
             <button id="note-redo" type="button" class="icon-btn" title="Redo (⌘⇧Z)" aria-label="Redo" disabled>↷</button>
@@ -298,11 +305,8 @@
             <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
             <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
             <button id="note-mind-new" type="button" class="ghost-btn">+ Mind map</button>
-            <span id="note-stats" class="note-stats"></span>
             <button class="ghost-btn" id="word-goal-btn" type="button" title="Set daily word goal">Goal</button>
             <button class="ghost-btn" id="voice-note" type="button" aria-pressed="false" title="Dictate into this note">Voice</button>
-            <span id="saved" class="saved-dot" aria-live="polite"></span>
-            <button class="ghost-btn" id="reload-note" type="button" hidden>Reload</button>
             <button class="ghost-btn" id="pin-note" type="button" aria-pressed="false" title="Add to favorites">☆</button>
             <button class="ghost-btn" id="lock-note-btn" type="button" title="Password-protect this note">🔒</button>
             <button class="ghost-btn" id="share-note" type="button" title="Publish only this note with a public link">Share</button>
@@ -311,6 +315,10 @@
             <button class="ghost-btn" id="print-note" type="button" title="Print or save as PDF">PDF</button>
             <button class="ghost-btn" id="draw-note" type="button" title="Add a drawing">Drawing</button>
             <button class="ghost-btn" id="toggle-source" type="button" aria-pressed="false" title="Markdown source view">MD</button>
+            <details class="menu note-more" id="note-more" hidden>
+              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">··· More</summary>
+              <div class="dropdown" id="note-more-actions"></div>
+            </details>
           </div>
         </header>
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
@@ -391,7 +399,7 @@
 
       <dialog id="note-cover-dialog" class="note-cover-dialog" aria-labelledby="cover-dialog-title">
         <header><h2 id="cover-dialog-title">Customize page</h2><button id="close-cover-dialog" type="button" class="icon-btn" aria-label="Close">×</button></header>
-        <p>Cover theme</p><div id="cover-gallery" class="cover-gallery"></div>
+        <p>Cover theme</p><input id="cover-search" type="search" placeholder="Search cover themes…" aria-label="Search cover themes"><div id="cover-gallery" class="cover-gallery"></div>
         <p>Page icon</p><div id="page-icon-gallery" class="page-icon-gallery"></div>
       </dialog>
       <!-- File / PDF / Canvas Viewer -->
@@ -549,6 +557,7 @@
         <h2 id="template-heading">Templates</h2>
         <button type="button" id="template-close" class="icon-btn">×</button>
       </div>
+      <input id="template-search" type="search" placeholder="Search templates…" aria-label="Search templates">
       <div id="template-grid" class="template-grid"></div>
     </dialog>
 

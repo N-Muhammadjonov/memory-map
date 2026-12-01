@@ -6,7 +6,8 @@ import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType} from "./viewer.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js";
-import {folderPacket, folderTree} from "./folder.js";
+import {folderPacket, folderTree, droppedFolders} from "./folder.js";
+import {LocalSpelling} from "./spelling.js";
 import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js";
 import {renderProperties} from "./properties.js";
 import {NotionEditor} from "./notion-editor.js";
@@ -65,7 +66,7 @@ const state = {
   upload: null, positions: {}, positionRevision: 0, positionWrites: new Map(), imageUrls: new Map(),
   metadata: null, drawingBusy: false, reminders: {}, reminderSequence: 0,
   fieldWrites: Promise.resolve(), session: 0,
-  folderImport: false, sidebar: !matchMedia("(max-width: 760px)").matches, inspector: false, split: false, zen: false,
+  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, split: false, zen: false,
   history: [], histIdx: -1,
   theme: (() => { try { return localStorage.getItem("xotira-theme") || "dark"; } catch { return "dark"; } })(),
   folders: new Set(), fileFolders: new Set(),
@@ -602,7 +603,9 @@ function renderGraph() {
     if (state.note?.id === note.id) control.setAttribute("aria-current", "true");
     item.append(makeTrashDraggable(control, {kind: "note", id: note.id}));
     return item;
-  }, visiblePath, state.folders, searchOn || Boolean(state.tag));
+  }, visiblePath, state.folders, searchOn || Boolean(state.tag), state.trash ? null : (header, notes, key) => {
+    if (notes.length && !notes.some(note => note.locked)) makeTrashDraggable(header, {kind: "folder", id: key, title: header.textContent, ids: notes.map(note => note.id)});
+  });
   const trashFiles = state.trash ? files.filter(file => !searchOn || hitIds.has(file.id)) : [];
   if (trashFiles.length) $("notes").append(...trashFiles.map(file => fileRow(file, file.noteId, file.noteTitle)));
   if (!visible.length && !trashFiles.length) {
@@ -974,6 +977,12 @@ function fileRow(file, noteId, displayNote = "") {
   control.className = "file-entry";
   control.append(kind, copy);
   item.append(draggableFile(control, file, noteId));
+  if (!file.trashed && !state.trash && (state.library === "files" || !state.note?.locked) && (state.library === "files" || !state.note || noteId === state.note.id)) {
+    const remove = button("×", () => void run(() => changeFileTrash({...file, noteId}, "move")), {title: `Move ${file.name} to Trash`});
+    remove.className = "file-row-remove";
+    remove.setAttribute("aria-label", `Move ${file.name} to Trash`);
+    item.append(remove);
+  }
   if (file.trashed && state.trash) {
     const actions = document.createElement("div");
     actions.className = "trash-file-actions";
@@ -1025,9 +1034,13 @@ function renderInlineFiles(openId = null) {
       closeInlineFile(); renderInlineFiles(file.id);
     });
     toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
-    const expand = button("Open full", () => void run(() => openFile(note.id, file, note.id)));
-    const save = button("Download", () => void run(() => download(`/notes/${note.id}/files/${file.id}`, file.name)));
-    row.append(toggle, expand, save); card.append(row);
+    const expand = button("Open full", () => void run(() => openFile(file.noteId || note.id, file, note.id)));
+    const save = button("Download", () => void run(() => download(`/notes/${file.noteId || note.id}/files/${file.id}`, file.name)));
+    const owner = file.noteId || note.id;
+    const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
+    remove.className = "note-file-remove";
+    if (owner !== note.id) remove.hidden = true; // A referenced file belongs to another note.
+    row.append(toggle, expand, save, remove); card.append(row);
     if (file.id === openId) {
       toggle.setAttribute("aria-expanded", "true");
       const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
@@ -1035,7 +1048,7 @@ function renderInlineFiles(openId = null) {
       card.append(heading, tools, body);
       const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
       inlineFile = {id: file.id, noteId: note.id, card, view};
-      void view.open(note.id, file, false);
+      void view.open(file.noteId || note.id, file, false);
     }
     return card;
   });
@@ -1138,7 +1151,7 @@ function setView(view) {
   state.view = view;
   if (VIEW_FEATURES[view]) track(VIEW_FEATURES[view]);
   if (view === "note" && state.note) restoreInlineMindMap(state.note.id);
-  if (["note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 760px)").matches) {
+  if (["note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
     state.sidebar = false;
     $("workspace").classList.add("sidebar-closed");
     $("toggle-sidebar").setAttribute("aria-pressed", "false");
@@ -1198,14 +1211,23 @@ function renderTabs() {
     const selected = state.view === "note" && state.note?.id === item.id;
     group.append(
       button(title, () => void run(() => openNote(item.id, false, "note")), {title, pressed: selected}),
-      button("×", () => void run(() => closeTab(item.id)), {title: "Close"}),
+      (() => {
+        const close = button("×", () => void run(() => closeTab(item.id)), {title: `Close ${title}`});
+        close.className = "tab-close";
+        close.setAttribute("aria-label", `Close ${title}`);
+        return close;
+      })(),
     );
     return group;
   }));
-  if (viewer.active && state.view === "file") {
-    fileTab.scrollIntoView({block: "nearest", inline: "nearest"});
-  }
+  revealActiveTab();
 }
+
+function revealActiveTab() {
+  const activeTab = state.view === "file" && viewer.active ? $("file-tab") : $("note-tabs").querySelector('button[aria-pressed="true"]')?.parentElement;
+  activeTab?.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+new ResizeObserver(revealActiveTab).observe(document.querySelector(".stage-tabs"));
 
 async function closeTab(id) {
   if (state.note?.id === id && !await flush()) return;
@@ -1334,7 +1356,7 @@ async function openFile(noteId, file, returnNoteId = null) {
     viewer.close();
     if (inline.view.moveMindMapTo(viewer)) {
       viewer.active.returnNoteId = noteId;
-      if (state.inspector && matchMedia("(max-width: 760px)").matches) setInspector(false);
+      if (state.inspector && matchMedia("(max-width: 1000px)").matches) setInspector(false);
       setView("file");
       return;
     }
@@ -1647,6 +1669,7 @@ function renderEditor(note, historyIndex = null) {
   $("restore").hidden = !note.trashed;
   $("purge-note").hidden = !note.trashed;
   $("reader-path").textContent = note.path ? [note.source, ...note.path.split("/").slice(0, -1)].join(" / ") : "Notes";
+  $("reader-path").title = $("reader-path").textContent;
   showProperties();
   setSourceMode(false);
   updateNoteStats();
@@ -2024,13 +2047,16 @@ $("agent-dialog").addEventListener("close", () => {
 });
 
 function openTemplateModal() {
-  const grid = $("template-grid");
-  grid.replaceChildren(...NOTE_TEMPLATES.map(tpl => {
+  const grid = $("template-grid"), search = $("template-search");
+  search.value = "";
+  const render = () => {
+    const query = search.value.trim().toLowerCase();
+    grid.replaceChildren(...NOTE_TEMPLATES.filter(tpl => `${tpl.name} ${tpl.role} ${tpl.tags.join(" ")}`.toLowerCase().includes(query)).map(tpl => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "template-card";
     const t = document.createElement("strong");
-    t.textContent = tpl.name;
+    t.textContent = `${tpl.icon} ${tpl.name}`;
     const s = document.createElement("small");
     s.style.color = "var(--subtle)";
     s.textContent = tpl.tags.map(x => "#" + x).join(" ");
@@ -2038,6 +2064,10 @@ function openTemplateModal() {
     btn.addEventListener("click", () => void run(() => createFromTemplate(tpl)));
     return btn;
   }));
+    if (!grid.children.length) grid.textContent = "No matching templates.";
+  };
+  search.oninput = render;
+  render();
   $("template-dialog").showModal();
 }
 
@@ -2403,8 +2433,19 @@ const OPEN_ON_UPLOAD = new Set(["pdf", "office", "image", "media", "text"]);
 // Prevent browser from navigating away when dropping OS files anywhere on the window
 if (typeof window !== "undefined" && typeof document !== "undefined") {
   const isOsFileDrag = e => Array.from(e.dataTransfer?.types || []).includes("Files");
-  window.addEventListener("dragover", e => { if (isOsFileDrag(e)) e.preventDefault(); });
-  window.addEventListener("drop", e => { if (isOsFileDrag(e)) e.preventDefault(); });
+  const dropHint = document.createElement("div");
+  dropHint.className = "os-drop-hint"; dropHint.hidden = true;
+  dropHint.textContent = "Drop files into a note, or drop a folder to import it";
+  document.body.append(dropHint);
+  let dropHintTimer;
+  const clearDropHint = () => { clearTimeout(dropHintTimer); dropHint.hidden = true; };
+  window.addEventListener("dragover", e => {
+    if (!isOsFileDrag(e)) return;
+    e.preventDefault();
+    if (state.unlocked) { dropHint.hidden = false; clearTimeout(dropHintTimer); dropHintTimer = setTimeout(clearDropHint, 350); }
+  });
+  window.addEventListener("drop", e => { if (isOsFileDrag(e)) { e.preventDefault(); clearDropHint(); } });
+  window.addEventListener("dragend", clearDropHint);
 
   const bindFileDropZone = (element, {embedImages = false} = {}) => {
     if (!element) return;
@@ -2431,12 +2472,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
       e.stopPropagation();
       depth = 0;
       element.classList.remove("drop-active");
+      clearDropHint();
+      // Capture native entries synchronously while the OS drag data is available.
+      const entries = Array.from(e.dataTransfer?.items || []).map(item => item.webkitGetAsEntry?.()).filter(Boolean);
       const dropped = Array.from(e.dataTransfer?.files || []);
-      if (dropped.length) void run(() => attachFiles(dropped, {embedImages}));
+      if (entries.some(entry => entry.isDirectory)) {
+        void run(async () => {
+          if (entries.some(entry => entry.isFile)) throw new Error("Drop folders and standalone files separately.");
+          const folders = await droppedFolders(entries);
+          for (const files of folders) await importFolder(files);
+        });
+      } else if (dropped.length) void run(() => attachFiles(dropped, {embedImages}));
     });
   };
   bindFileDropZone($("reading-panel"), {embedImages: true});
   bindFileDropZone(document.querySelector("aside.editor"), {embedImages: false});
+  bindFileDropZone(document.querySelector("aside.library"), {embedImages: false});
   $("reading-panel")?.addEventListener("paste", e => {
     if (!state.unlocked || !state.note || state.note.trashed) return;
     const imgFiles = Array.from(e.clipboardData?.files || []).filter(f => /^image\//i.test(f.type));
@@ -2500,6 +2551,7 @@ $("lock").addEventListener("click", () => void run(async () => {
 
 $("toggle-sidebar").addEventListener("click", () => {
   state.sidebar = !state.sidebar;
+  if (state.sidebar && state.inspector && matchMedia("(max-width: 1000px)").matches) setInspector(false);
   $("workspace").classList.toggle("sidebar-closed", !state.sidebar);
   $("toggle-sidebar").setAttribute("aria-pressed", String(state.sidebar));
   graph.resize();
@@ -2686,6 +2738,36 @@ const COVER_THEMES = [
   {id: "cov-8", name: "Projects & goals", emoji: "🎯"},
   {id: "cov-9", name: "Technology", emoji: "💻"},
   {id: "cov-10", name: "Space & discovery", emoji: "🌌"},
+  {id: "cov-11", name: "Music & rhythm", emoji: "🎵"},
+  {id: "cov-12", name: "Health & fitness", emoji: "🏃"},
+  {id: "cov-13", name: "Finance & planning", emoji: "💰"},
+  {id: "cov-14", name: "Languages & culture", emoji: "🌍"},
+  {id: "cov-15", name: "Food & cooking", emoji: "🍳"},
+  {id: "cov-16", name: "Film & stories", emoji: "🎬"},
+  {id: "cov-17", name: "Design & architecture", emoji: "🏛️"},
+  {id: "cov-18", name: "Weather & seasons", emoji: "🍂"},
+  {id: "cov-19", name: "Science & medicine", emoji: "🧬"},
+  {id: "cov-20", name: "Personal journal", emoji: "🌅"},
+  {id: "cov-21", name: "Mountain sunrise", emoji: "🌄"},
+  {id: "cov-22", name: "Forest trail", emoji: "🌲"},
+  {id: "cov-23", name: "Desert dunes", emoji: "🏜️"},
+  {id: "cov-24", name: "Arctic aurora", emoji: "🌠"},
+  {id: "cov-25", name: "City skyline", emoji: "🌃"},
+  {id: "cov-26", name: "Rainy day", emoji: "🌧️"},
+  {id: "cov-27", name: "Cherry blossoms", emoji: "🌸"},
+  {id: "cov-28", name: "Autumn woodland", emoji: "🍁"},
+  {id: "cov-29", name: "Spring garden", emoji: "🌷"},
+  {id: "cov-30", name: "Winter snow", emoji: "❄️"},
+  {id: "cov-31", name: "Coffee & focus", emoji: "☕"},
+  {id: "cov-32", name: "Art and sketchbook", emoji: "🖌️"},
+  {id: "cov-33", name: "Photography", emoji: "📷"},
+  {id: "cov-34", name: "Mathematics", emoji: "📐"},
+  {id: "cov-35", name: "Engineering", emoji: "⚙️"},
+  {id: "cov-36", name: "Career and growth", emoji: "🧭"},
+  {id: "cov-37", name: "Community and people", emoji: "🤝"},
+  {id: "cov-38", name: "Home and organization", emoji: "🏡"},
+  {id: "cov-39", name: "Sports and movement", emoji: "🏆"},
+  {id: "cov-40", name: "Dreams and reflection", emoji: "🌙"},
 ];
 const PAGE_ICONS = ["", "📚", "📝", "💡", "🎯", "🧠", "💻", "📊", "🗓️", "🌿", "✈️", "🎨", "🔬", "💼", "⭐", "🏠"];
 $("cycle-cover").addEventListener("click", () => {
@@ -2693,12 +2775,19 @@ $("cycle-cover").addEventListener("click", () => {
   if (!note || note.locked || note.trashed) return;
   const meta = noteFields(note), dialog = $("note-cover-dialog");
   const choose = patch => { dialog.close(); void run(() => updateNoteFields(note.id, patch)); };
-  $("cover-gallery").replaceChildren(...COVER_THEMES.map(theme => {
-    const card = button(`${theme.emoji} ${theme.name}`.trim(), () => choose({cover: theme.id}));
-    card.className = `cover-choice ${theme.id}`;
-    card.setAttribute("aria-pressed", String(meta.cover === theme.id));
-    return card;
-  }));
+  const search = $("cover-search");
+  const renderCovers = () => {
+    const query = search.value.trim().toLowerCase();
+    $("cover-gallery").replaceChildren(...COVER_THEMES.filter(theme => !query || theme.name.toLowerCase().includes(query)).map(theme => {
+      const card = button(`${theme.emoji} ${theme.name}`.trim(), () => choose({cover: theme.id}));
+      card.className = `cover-choice ${theme.id}`;
+      card.setAttribute("aria-pressed", String(meta.cover === theme.id));
+      return card;
+    }));
+  };
+  search.value = "";
+  search.oninput = renderCovers;
+  renderCovers();
   $("page-icon-gallery").replaceChildren(...PAGE_ICONS.map(icon => {
     const card = button(icon || "None", () => choose({icon}));
     card.setAttribute("aria-label", icon ? `Page icon ${icon}` : "Remove page icon");
@@ -2892,6 +2981,11 @@ function syncDetails() {
 }
 
 function setInspector(visible) {
+  if (visible && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
+    state.sidebar = false;
+    $("workspace").classList.add("sidebar-closed");
+    $("toggle-sidebar").setAttribute("aria-pressed", "false");
+  }
   state.inspector = visible;
   $("workspace").classList.toggle("inspector-closed", !visible);
   $("toggle-inspector").setAttribute("aria-pressed", String(visible));
@@ -2900,6 +2994,14 @@ function setInspector(visible) {
 }
 
 $("toggle-inspector").addEventListener("click", () => setInspector(!state.inspector));
+const overlayPanels = matchMedia("(max-width: 1000px)");
+overlayPanels.addEventListener("change", event => {
+  if (!event.matches) { graph.resize(); return; }
+  // Shrinking an existing desktop window must not cover its active note with both panels.
+  if (state.sidebar) $("toggle-sidebar").click();
+  if (state.inspector) setInspector(false);
+  graph.resize();
+});
 
 $("open-cmd").addEventListener("click", () => cmdPalette.open());
 $("nav-calendar").addEventListener("click", () => openPlanning("calendar"));
@@ -3059,8 +3161,25 @@ $("trash").addEventListener("click", () => void run(async () => {
   setLibrary("notes"); state.tag = null; state.focused = false;
   await refresh();
 }));
+async function moveFolderToTrash(entry) {
+  if (!entry.ids?.length || !window.confirm(`Move ${entry.ids.length} notes in “${entry.title}” to Trash? They can be restored.`)) return;
+  if (!await flush()) return;
+  await viewer.flush();
+  await state.fieldWrites;
+  const {ids} = await request("/trash", {body: {action: "move-notes", ids: entry.ids}});
+  const moved = new Set(ids);
+  forgetNotes(moved);
+  state.tabs = state.tabs.filter(tab => !moved.has(tab.id));
+  if (moved.has(viewer.active?.noteId)) { viewer.close(); if (state.view === "file") setView("home"); }
+  if (moved.has(state.note?.id)) { clearEditor(); if (state.view === "note") setView("home"); }
+  await refresh();
+  if (state.library === "files") await refreshFiles();
+  renderTabs();
+  status(`${ids.length} notes moved to Trash.`);
+}
 function moveDroppedItem(entry) {
-  if (entry.kind === "note") {
+  if (entry.kind === "folder") void run(() => moveFolderToTrash(entry));
+  else if (entry.kind === "note") {
     void run(() => moveToTrash(true, entry.id));
   } else if (entry.kind === "file") {
     void run(() => changeFileTrash({id: entry.id, noteId: entry.noteId}, "move"));
@@ -3083,14 +3202,16 @@ $("folder-input").addEventListener("change", () => {
 const fileMenu = $("file-menu");
 const stageBar = fileMenu.closest(".stage-bar");
 const compactActions = $("compact-actions");
-const workspaceActions = ["focus-timer", "toggle-split", "toggle-zen", "cycle-theme", "open-a11y", "language-menu", "toggle-inspector"].map($).filter(Boolean);
+const workspaceActions = ["focus-timer", "toggle-split", "toggle-zen", "cycle-theme", "open-a11y", "language-menu", "emergency-lock"].map($).filter(Boolean);
 let compactMode;
 function placeWorkspaceActions() {
   const width = stageBar.clientWidth;
   if (!width) return;
-  const compact = width <= 680;
+  const compact = width <= 940;
   if (compactMode === compact) return;
   compactMode = compact;
+  fileMenu.open = false;
+  $("language-menu").open = false;
   const focused = document.activeElement;
   if (compact) compactActions.append(...workspaceActions);
   else fileMenu.before(...workspaceActions);
@@ -3103,20 +3224,94 @@ function placeWorkspaceActions() {
 new ResizeObserver(placeWorkspaceActions).observe(stageBar);
 placeWorkspaceActions();
 
+const noteMore = $("note-more"), noteBar = noteMore.closest(".note-bar");
+const secondaryNoteActions = ["note-ai-chat", "note-mind-new", "word-goal-btn", "voice-note", "pin-note", "lock-note-btn", "share-note", "study-note", "note-history", "print-note", "draw-note", "toggle-source"].map($);
+const noteActionHomes = secondaryNoteActions.map(el => {
+  const marker = document.createComment(el.id); el.before(marker); return marker;
+});
+let compactNoteMode;
+function placeNoteActions() {
+  const width = noteBar.clientWidth;
+  if (!width) return;
+  const compact = width < 850;
+  if (compact === compactNoteMode) return;
+  compactNoteMode = compact;
+  const focused = document.activeElement;
+  if (compact) {
+    $("note-more-actions").append(...secondaryNoteActions);
+    noteMore.hidden = false;
+    if (secondaryNoteActions.includes(focused)) { noteMore.open = true; focused.focus(); }
+  } else {
+    noteMore.open = false;
+    secondaryNoteActions.forEach((el, i) => noteActionHomes[i].after(el));
+    noteMore.hidden = true;
+    if (secondaryNoteActions.includes(focused)) focused.focus();
+  }
+}
+new ResizeObserver(placeNoteActions).observe(noteBar);
+placeNoteActions();
+function positionNoteActions() {
+  if (!noteMore.open || noteMore.hidden) return;
+  const anchor = noteMore.querySelector("summary").getBoundingClientRect();
+  const pane = $("reading-panel").getBoundingClientRect();
+  const popup = $("note-more-actions");
+  const left = Math.max(8, pane.left + 8), right = Math.min(innerWidth - 8, pane.right - 8);
+  const width = Math.min(220, Math.max(0, right - left));
+  const below = Math.min(innerHeight, pane.bottom) - anchor.bottom - 8;
+  const above = anchor.top - Math.max(0, pane.top) - 8;
+  const useAbove = below < 100 && above > below;
+  const maxHeight = Math.max(44, Math.min(420, useAbove ? above : below));
+  Object.assign(popup.style, {width: `${width}px`, maxHeight: `${maxHeight}px`,
+    left: `${Math.max(left, Math.min(anchor.right - width, right - width))}px`,
+    top: useAbove ? "auto" : `${anchor.bottom + 4}px`,
+    bottom: useAbove ? `${innerHeight - anchor.top + 4}px` : "auto"});
+}
+noteMore.addEventListener("toggle", positionNoteActions);
+window.addEventListener("resize", positionNoteActions);
+noteMore.addEventListener("click", event => {
+  if (event.target.closest(".dropdown button")) noteMore.open = false;
+});
+
 fileMenu.addEventListener("click", event => {
   const action = event.target.closest(".dropdown button");
   if (!action || action.closest("#language-menu")) return;
-  fileMenu.open = false;
+  closeMenu(fileMenu);
   if (compactActions.contains(action) && document.activeElement === action) fileMenu.querySelector("summary").focus();
 });
+function closeMenu(menu) {
+  for (const nested of menu.querySelectorAll("details.menu[open]")) nested.open = false;
+  menu.open = false;
+}
 document.addEventListener("pointerdown", event => {
-  if (fileMenu.open && !fileMenu.contains(event.target)) fileMenu.open = false;
+  for (const menu of document.querySelectorAll("details.menu[open]")) {
+    if (!menu.contains(event.target)) closeMenu(menu);
+  }
 });
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && fileMenu.open) {
-    fileMenu.open = false;
-    fileMenu.querySelector("summary").focus();
+  if (event.key !== "Escape") return;
+  const menus = [...document.querySelectorAll("details.menu[open]")];
+  const menu = menus.at(-1);
+  if (menu) { closeMenu(menu); menu.querySelector("summary")?.focus(); }
+});
+for (const menu of [fileMenu, $("language-menu"), noteMore]) menu.addEventListener("toggle", () => {
+  if (!menu.open) { for (const nested of menu.querySelectorAll("details.menu[open]")) closeMenu(nested); return; }
+  for (const other of document.querySelectorAll("details.menu[open]")) {
+    if (other !== menu && !other.contains(menu) && !menu.contains(other)) closeMenu(other);
   }
+});
+// Lightweight popups dismiss on a genuine backdrop press; never discard unsaved editors/forms.
+const lightDismiss = new Set(["note-cover-dialog", "template-dialog", "cmd-dialog", "timer-dialog", "search-dialog", "a11y-dialog", "account-dialog"]);
+let backdropPress = null;
+function onBackdrop(event) {
+  const dialog = event.target;
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open || !lightDismiss.has(dialog.id)) return false;
+  const rect = dialog.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+}
+document.addEventListener("pointerdown", event => { backdropPress = onBackdrop(event) ? event.target : null; });
+document.addEventListener("click", event => {
+  if (backdropPress && backdropPress === event.target && onBackdrop(event)) backdropPress.close();
+  backdropPress = null;
 });
 $("backup").addEventListener("click", () => void run(async () => {
   await download("/backup", "MemoryMap.xotira");
@@ -3859,9 +4054,12 @@ for (const [id, feature] of [["nav-calendar", "calendar"], ["nav-roadmaps", "roa
   $(id)?.addEventListener("click", () => track(feature));
 }
 
-// English spell check: the browser underlines misspelled words; right-click shows its suggestions.
+// The native WebView may not have an English dictionary. LocalSpelling checks note words
+// through the authenticated loopback API and paints non-destructive ranges.
+const spelling = new LocalSpelling(notionEditor.doc, words => request("/spelling", {body: {words}}), () => state.unlocked && Boolean(state.note) && !state.note.locked && !state.note.trashed && !$("reading-panel").hidden);
 function applySpellcheck(on) {
-  notionEditor.setSpellcheck(on);
+  notionEditor.setSpellcheck(false); // Do not double-mark the rich editor using platform dictionaries.
+  spelling.setEnabled(on);
   for (const id of ["title", "body"]) {
     const field = $(id);
     field.spellcheck = on;
