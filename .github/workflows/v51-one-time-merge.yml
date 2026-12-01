@@ -1,0 +1,72 @@
+name: V51 one-time verified merge
+on:
+  push:
+    branches: [release/v51-merge-watch]
+permissions:
+  actions: read
+  contents: write
+  pull-requests: read
+concurrency:
+  group: memory-map-v51-one-time-merge
+  cancel-in-progress: false
+jobs:
+  merge-exact-v51:
+    if: github.repository == 'N-Muhammadjonov/memory-map' && github.ref == 'refs/heads/release/v51-merge-watch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_HEAD: 9bca7dbe8bb01d0dfd2fbc7d9c976e89ceefbdee
+      EXPECTED_BASE: 1eab3dc56d5d78d7007bdf9f509964686730012a
+      RUN_ID: "46670928907"
+      REPO: N-Muhammadjonov/memory-map
+    steps:
+      - name: Require two complete successful platform rounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ((i=0; i<670; i++)); do
+            run=$(gh api "repos/$REPO/actions/runs/$RUN_ID")
+            jq -e --arg head "$EXPECTED_HEAD" '.head_sha == $head and .event == "pull_request" and .run_attempt == 1 and .path == ".github/workflows/build.yml"' <<< "$run" >/dev/null
+            status=$(jq -r '.status' <<< "$run")
+            if [[ "$status" == completed ]]; then
+              test "$(jq -r '.conclusion' <<< "$run")" = success
+              break
+            fi
+            sleep 5
+          done
+          test "$status" = completed
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          expected='["android","build (windows-2022, MemoryMap-windows-x64, dist/MemoryMap.exe)","build (macos-15, MemoryMap-macos-arm64, dist/MemoryMap)","build (macos-15-intel, MemoryMap-macos-x64, dist/MemoryMap)","build (ubuntu-22.04, MemoryMap-linux-x64, dist/MemoryMap)","build (ubuntu-24.04-arm, MemoryMap-linux-arm64, dist/MemoryMap)"]'
+          for round in round-one round-two; do
+            jq -e --arg prefix "$round / " --argjson expected "$expected" '
+              [.jobs[] | select(.name | startswith($prefix))] as $jobs
+              | ($jobs | length) == 6
+                and all($jobs[]; .status == "completed" and .conclusion == "success")
+                and ([$jobs[].name | ltrimstr($prefix)] | sort) == ($expected | sort)
+            ' <<< "$jobs" >/dev/null
+          done
+      - name: Merge only the exact tested PR into unchanged main
+        shell: bash
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls/3")
+          if jq -e --arg head "$EXPECTED_HEAD" '.merged == true and .head.sha == $head and .base.ref == "main"' <<< "$pr" >/dev/null; then
+            echo "PR #3 already merged."
+            exit 0
+          fi
+          jq -e --arg head "$EXPECTED_HEAD" --arg base "$EXPECTED_BASE" --arg repo "$REPO" '
+            .state == "open" and .draft == false and .merged == false
+            and .head.sha == $head and .base.sha == $base
+            and .head.ref == "release/v51" and .base.ref == "main"
+            and .head.repo.full_name == $repo and .base.repo.full_name == $repo
+            and .user.login == "N-Muhammadjonov"
+            and .mergeable == true and .mergeable_state == "clean"
+          ' <<< "$pr" >/dev/null
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_BASE"
+          result=$(gh api --method PUT "repos/$REPO/pulls/3/merge" -f sha="$EXPECTED_HEAD" -f merge_method=merge)
+          jq -e '.merged == true' <<< "$result" >/dev/null
+          merged=$(jq -r '.sha' <<< "$result")
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)" = "$merged"
+          test "$(gh api "repos/$REPO/git/commits/$merged" --jq .tree.sha)" = "$(gh api "repos/$REPO/git/commits/$EXPECTED_HEAD" --jq .tree.sha)"
+          echo "Verified V51 on main: $merged"
