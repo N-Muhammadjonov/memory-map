@@ -20,8 +20,8 @@ class WorkspaceV51Tests(unittest.TestCase):
 
     def test_covers_validation(self):
         root = Path(__file__).resolve().parents[1]
-        app = (root / "web/app.js").read_text()
-        css = (root / "web/styles.css").read_text()
+        app = (root / "web/app.js").read_text(encoding="utf-8")
+        css = (root / "web/styles.css").read_text(encoding="utf-8")
         ids = re.findall(r'id: "cov-(\d+)"', app)
         self.assertEqual([int(i) for i in ids], list(range(1, 41)))
         for i in range(1, 41):

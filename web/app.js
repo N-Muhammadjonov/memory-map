@@ -3263,11 +3263,20 @@ function positionNoteActions() {
   const maxHeight = Math.max(44, Math.min(420, useAbove ? above : below));
   Object.assign(popup.style, {width: `${width}px`, maxHeight: `${maxHeight}px`,
     left: `${Math.max(left, Math.min(anchor.right - width, right - width))}px`,
+    right: "auto",
     top: useAbove ? "auto" : `${anchor.bottom + 4}px`,
     bottom: useAbove ? `${innerHeight - anchor.top + 4}px` : "auto"});
 }
+// Native details toggle events are asynchronous. Position in the same click task
+// that opens the menu, so even the first painted frame stays inside the viewport.
+noteMore.querySelector("summary").addEventListener("click", event => {
+  event.preventDefault();
+  noteMore.open = !noteMore.open;
+  positionNoteActions();
+});
 noteMore.addEventListener("toggle", positionNoteActions);
 window.addEventListener("resize", positionNoteActions);
+new ResizeObserver(positionNoteActions).observe(noteBar);
 noteMore.addEventListener("click", event => {
   if (event.target.closest(".dropdown button")) noteMore.open = false;
 });

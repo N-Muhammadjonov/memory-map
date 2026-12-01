@@ -1848,7 +1848,7 @@ span[data-mm-size="72"] { font-size: 72pt; }
 .note-more { flex: 0 0 auto; }
 .note-more summary { padding: 5px 8px; min-height: 28px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .note-more[open] summary { background: var(--hover); }
-.note-more .dropdown { position: fixed; inset: auto; max-height: min(60dvh, 420px); width: min(220px, 80vw); z-index: 40; }
+.note-more .dropdown { position: fixed; inset: auto 8px auto auto; max-height: min(60dvh, 420px); width: min(220px, calc(100vw - 16px)); z-index: 40; }
 .note-bar:has(.note-more[open]) { position: relative; z-index: 12; }
 .note-more .dropdown button { white-space: normal; }
 .template-dialog { max-height: 86dvh; overflow-y: auto; }
