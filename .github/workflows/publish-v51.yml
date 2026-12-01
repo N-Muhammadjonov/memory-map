@@ -1,0 +1,80 @@
+name: Publish verified Memory Map V51
+on:
+  push:
+    branches: [release/publish-v51]
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: memory-map-release-draft
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'N-Muhammadjonov/memory-map'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: N-Muhammadjonov/memory-map
+      REVISION: c31eca390d2fbeae128f8a0ea70ce144678fb530
+      VERIFIED_PR: 9bca7dbe8bb01d0dfd2fbc7d9c976e89ceefbdee
+      BUILD_ID: "46679126033"
+      PR_RUN: "46670928907"
+    steps:
+      - name: Verify immutable build and both completed PR rounds
+        shell: bash
+        run: |
+          set -euo pipefail
+          build=$(gh api "repos/$REPO/actions/runs/$BUILD_ID")
+          jq -e --arg rev "$REVISION" '.head_sha == $rev and .event == "push" and .head_branch == "main" and .status == "completed" and .conclusion == "success" and .run_attempt == 1' <<< "$build" >/dev/null
+          pr=$(gh api "repos/$REPO/actions/runs/$PR_RUN")
+          jq -e --arg rev "$VERIFIED_PR" '.head_sha == $rev and .event == "pull_request" and .status == "completed" and .conclusion == "success" and .run_attempt == 1' <<< "$pr" >/dev/null
+          build_jobs=$(gh api "repos/$REPO/actions/runs/$BUILD_ID/jobs?per_page=100")
+          pr_jobs=$(gh api "repos/$REPO/actions/runs/$PR_RUN/jobs?per_page=100")
+          for round in round-one round-two; do
+            jq -e --arg p "$round / " '[.jobs[] | select(.name | startswith($p))] | length == 6 and all(.[]; .status == "completed" and .conclusion == "success")' <<< "$pr_jobs" >/dev/null
+          done
+          jq -e '[.jobs[] | select(.name | startswith("round-two / "))] | length == 6 and all(.[]; .status == "completed" and .conclusion == "success")' <<< "$build_jobs" >/dev/null
+          jq -e 'any(.jobs[]; .name == "round-two / android" and any(.steps[]; .name == "Sign Android distributive" and .conclusion == "success"))' <<< "$build_jobs" >/dev/null
+          artifacts=$(gh api "repos/$REPO/actions/runs/$BUILD_ID/artifacts?per_page=100")
+          jq -e '[.artifacts[] | select(.expired == false and .size_in_bytes > 0) | .name] | sort == ["MemoryMap-android","MemoryMap-linux-arm64","MemoryMap-linux-x64","MemoryMap-macos-arm64","MemoryMap-macos-x64","MemoryMap-windows-x64"]' <<< "$artifacts" >/dev/null
+          gh api "repos/$REPO/compare/$REVISION...main" --jq '.status' | grep -Ex 'identical|ahead'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: N-Muhammadjonov/memory-map
+          run-id: 46679126033
+          path: out
+          merge-multiple: true
+      - name: Create and publish only the verified V51 assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(MemoryMap-android.apk MemoryMap-linux-arm64.bin MemoryMap-linux-arm64.tar.gz MemoryMap-linux-x64.bin MemoryMap-linux-x64.tar.gz MemoryMap-macos-arm64.bin MemoryMap-macos-arm64.dmg MemoryMap-macos-x64.bin MemoryMap-macos-x64.dmg MemoryMap-windows-x64.exe)
+          (
+            cd out
+            for file in "${expected[@]}"; do test -s "$file"; done
+            diff -u <(printf '%s\n' "${expected[@]}" | sort) <(find . -maxdepth 1 -type f -printf '%f\n' | sort)
+            sha256sum "${expected[@]}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          existing=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name == "v51")')
+          if [[ -z "$existing" ]]; then
+            files=()
+            for file in "${expected[@]}" SHA256SUMS.txt; do files+=("out/$file"); done
+            gh release create v51 "${files[@]}" --repo "$REPO" --draft --target "$REVISION" --title "Memory Map V51" --notes "Responsive workspace, offline English spelling, 28 searchable templates and 40 covers. Download the packaged application for your platform. Two full cross-platform verification rounds passed; the main build was also verified."
+          fi
+          release=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name == "v51")')
+          jq -e --arg rev "$REVISION" '.target_commitish == $rev and .prerelease == false and (.assets | length) == 11 and all(.assets[]; .state == "uploaded" and .size > 0)' <<< "$release" >/dev/null
+          diff -u <(cd out && printf '%s\n' * | sort) <(jq -r '.assets[].name' <<< "$release" | sort)
+          for file in out/*; do
+            size=$(stat -c '%s' "$file")
+            name=$(basename "$file")
+            jq -e --arg name "$name" --argjson size "$size" 'any(.assets[]; .name == $name and .size == $size)' <<< "$release" >/dev/null
+            digest=$(jq -r --arg name "$name" '.assets[] | select(.name == $name) | .digest // ""' <<< "$release")
+            if [[ -n "$digest" ]]; then test "$digest" = "sha256:$(sha256sum "$file" | cut -d ' ' -f 1)"; fi
+          done
+          id=$(jq -r '.id' <<< "$release")
+          gh api --method PATCH "repos/$REPO/releases/$id" -F draft=false -f make_latest=true --jq '.html_url'
+          gh api "repos/$REPO/releases/latest" --jq '.tag_name' | grep -Fx v51
+          echo "Memory Map V51 published and verified as Latest."
