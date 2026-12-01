@@ -7,8 +7,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/assets/memory-map.svg" type="image/svg+xml">
   <title>Memory Map</title>
-  <link rel="stylesheet" href="/styles.css?v=49">
-  <script type="module" src="/app.js?v=49"></script>
+  <link rel="stylesheet" href="/styles.css?v=50">
+  <script src="/prefs-boot.js?v=50"></script>
+  <script type="module" src="/app.js?v=50"></script>
 </head>
 <body>
   <main class="gate" id="gate">
@@ -266,8 +267,9 @@
           <div class="note-bar-right">
             <button id="note-undo" type="button" class="icon-btn" title="Undo (⌘Z)" aria-label="Undo" disabled>↶</button>
             <button id="note-redo" type="button" class="icon-btn" title="Redo (⌘⇧Z)" aria-label="Redo" disabled>↷</button>
-            <select id="font-size-select" class="compact" title="Text size (selected text only)" aria-label="Text size">
+            <select id="font-size-select" class="compact" title="Text size (selected text, or the text you type next)" aria-label="Text size">
               <option value="">Text size</option>
+              <option value="mixed" disabled>Mixed sizes</option>
               <option value="default">Default</option>
               <option value="8">8 pt</option>
               <option value="9">9 pt</option>
@@ -287,6 +289,12 @@
               <option value="48">48 pt</option>
               <option value="72">72 pt</option>
             </select>
+            <div class="note-format-ribbon" role="group" aria-label="Text formatting">
+              <button type="button" class="compact" data-note-format="bold" title="Bold" aria-label="Bold"><b>B</b></button>
+              <button type="button" class="compact" data-note-format="italic" title="Italic" aria-label="Italic"><i>I</i></button>
+              <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
+              <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+            </div>
             <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
             <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
             <button id="note-mind-new" type="button" class="ghost-btn">+ Mind map</button>
@@ -308,11 +316,14 @@
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
 
         <div class="note-page">
-          <div id="note-cover" class="note-cover" hidden></div>
+          <div id="note-cover" class="note-cover" hidden><span id="note-cover-symbol" aria-hidden="true"></span></div>
           <div class="note-canvas">
             <div class="page-top-actions">
-              <button type="button" id="cycle-cover" class="ghost-btn">Cover</button>
+              <button type="button" id="cycle-cover" class="ghost-btn" aria-haspopup="dialog">Cover &amp; icon</button>
+              <button type="button" id="note-add-attachment" class="ghost-btn">+ Attach file</button>
+              <button type="button" id="note-width" class="ghost-btn" aria-pressed="false">Full width</button>
             </div>
+            <span id="note-page-icon" class="note-page-icon" hidden aria-hidden="true"></span>
             <label class="sr-only" for="title">Title</label>
             <input id="title" maxlength="120" placeholder="Untitled" spellcheck="false">
 
@@ -365,6 +376,10 @@
               </section>
             </div>
 
+            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
+              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
+              <div id="inline-file-list"></div>
+            </section>
             <!-- Rich block editor -->
             <div id="notion-editor" class="notion-editor"></div>
 
@@ -374,6 +389,11 @@
         </div>
       </article>
 
+      <dialog id="note-cover-dialog" class="note-cover-dialog" aria-labelledby="cover-dialog-title">
+        <header><h2 id="cover-dialog-title">Customize page</h2><button id="close-cover-dialog" type="button" class="icon-btn" aria-label="Close">×</button></header>
+        <p>Cover theme</p><div id="cover-gallery" class="cover-gallery"></div>
+        <p>Page icon</p><div id="page-icon-gallery" class="page-icon-gallery"></div>
+      </dialog>
       <!-- File / PDF / Canvas Viewer -->
       <section class="viewer" id="viewer-panel" aria-label="File preview" hidden>
         <header class="viewer-bar">

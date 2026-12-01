@@ -345,7 +345,10 @@ def worker_command() -> tuple[list[str], dict[str, str]]:
     if getattr(sys, "frozen", False):
         environment.update({name: value for name, value in os.environ.items() if name.startswith("_PYI_")})
         return [sys.executable, "--snippet-worker"], environment
-    return [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--worker"], environment
+    executable = Path(sys.executable)
+    if os.name == "nt" and executable.name.lower() == "pythonw.exe":
+        executable = executable.with_name("python.exe")
+    return [str(executable), "-I", "-S", str(Path(__file__).resolve()), "--worker"], environment
 
 
 def run_snippet(language: Any, source: Any) -> dict[str, Any]:
@@ -362,6 +365,7 @@ def run_snippet(language: Any, source: Any) -> dict[str, Any]:
                 input=json.dumps({"language": language, "source": source}).encode("utf-8"),
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=directory,
                 env=environment, timeout=TIMEOUT_SECONDS,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         if process.returncode != 0:
             return {"output": "", "error": "The snippet stopped at a resource limit.", "truncated": False}

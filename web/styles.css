@@ -428,7 +428,12 @@ p, h1, h2, h3 { margin: 0; }
 .notion-doc h2 { font-size: 1.4rem; font-weight: 650; line-height: 1.3; letter-spacing: -.02em; margin: 18px 0 6px; color: var(--text); }
 .notion-doc h3 { font-size: 1.15rem; font-weight: 600; line-height: 1.35; margin: 14px 0 6px; color: var(--text); }
 .notion-doc :is(h4, h5, h6) { font-size: 1rem; line-height: 1.4; margin: 12px 0 5px; color: var(--text); }
-.notion-doc ul, .notion-doc ol { margin: 4px 0 12px; padding-left: 1.55em; }
+.notion-doc ul, .notion-doc ol { margin: 4px 0 12px; padding-left: 1.9em; list-style-position: outside; }
+.notion-doc li > ul, .notion-doc li > ol { margin: 2px 0 2px; }
+.notion-doc ol { list-style-type: decimal; }
+.notion-doc ol ol { list-style-type: lower-alpha; }
+.notion-doc ol ol ol { list-style-type: lower-roman; }
+.notion-doc li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
 .notion-doc li { margin: 3px 0; }
 .notion-doc ul.n-todo-list { list-style: none; padding-left: 0; }
 .notion-doc li.n-todo { display: flex; align-items: baseline; gap: 8px; }
@@ -1372,7 +1377,7 @@ input.prop-date:hover, input.prop-date:focus { border-color: var(--border); back
 /* v25: Global i18n, Accessibility, Gantt Timeline, Formula Bar & Voice Dictation */
 .lang-select { max-width: 98px; padding: 3px 6px; font-size: .76rem; }
 .notion-doc {
-  font-size: calc(.99rem * var(--reader-font-scale, 1));
+  font-size: calc(12pt * var(--reader-font-scale, 1));
   line-height: var(--reader-line-height, 1.68);
 }
 :root[data-dyslexia="true"] .notion-doc {
@@ -1706,3 +1711,48 @@ span[data-mm-size="72"] { font-size: 72pt; }
   content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: white;
 }
 .spell-switch[aria-checked="true"] .spell-switch-track { justify-content: flex-end; background: #087ce8; }
+
+
+/* V50: full-bleed themed pages, accessible gallery and in-note previews. */
+.note-page { --note-edge: 28px; padding-inline: var(--note-edge); }
+.note-cover { position: relative; overflow: hidden; width: calc(100% + 2 * var(--note-edge)); max-width: none; height: clamp(150px, 23vh, 275px); border-radius: 0; margin: -36px calc(-1 * var(--note-edge)) 20px; display: grid; place-items: center; isolation: isolate; }
+.note-cover::before { content: ""; position: absolute; inset: 0; z-index: -1; background: radial-gradient(ellipse at 15% 15%, #ffffff34, transparent 45%), radial-gradient(ellipse at 80% 100%, #ffffff24, transparent 50%), repeating-linear-gradient(125deg, transparent 0 45px, #ffffff09 45px 46px); }
+#note-cover-symbol { font-size: clamp(52px, 8vw, 94px); filter: drop-shadow(0 8px 16px #0005); }
+.page-top-actions { opacity: 1; flex-wrap: wrap; }
+.note-page-icon { font-size: 48px; line-height: 1.2; }
+.note-wide .note-canvas { width: 100%; }
+.note-format-ribbon { display: flex; gap: 3px; align-items: center; }
+.note-format-ribbon button { min-width: 29px; }
+.note-cover-dialog { width: min(660px, 94vw); max-height: 88vh; overflow: auto; }
+.note-cover-dialog header { display: flex; justify-content: space-between; align-items: center; }
+.cover-gallery { display: grid; grid-template-columns: repeat(auto-fit,minmax(145px,1fr)); gap: 9px; }
+.cover-choice { min-height: 78px; white-space: normal; font-weight: 600; }
+.cover-choice.cov-1 { background: linear-gradient(125deg,#312e81,#4c1d95); color: white; }
+.cover-choice.cov-2 { background: linear-gradient(125deg,#064e3b,#155e75); color: white; }
+.cover-choice.cov-3 { background: linear-gradient(125deg,#1e293b,#475569); color: white; }
+.cover-choice.cov-4 { background: linear-gradient(125deg,#7c2d12,#9a3412); color: white; }
+.cover-choice.cov-5 { background: linear-gradient(125deg,#3b0764,#831843); color: white; }
+.cover-choice[aria-pressed=true], .page-icon-gallery button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.page-icon-gallery { display: flex; flex-wrap: wrap; gap: 8px; }
+.page-icon-gallery button { min-width: 42px; min-height: 42px; font-size: 20px; }
+.note-inline-files { display: grid; gap: 8px; margin: 10px 0; min-width: 0; }
+.note-inline-files > header { display: flex; justify-content: space-between; color: var(--muted); font-size: .82rem; }
+#inline-file-list { display: grid; gap: 8px; min-width: 0; }
+.note-file-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.note-file-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px; }
+.note-file-toggle { flex: 1 1 160px; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.note-file-toggle::before { content: '▸ '; }
+.note-file-toggle[aria-expanded=true]::before { content: '▾ '; }
+.note-file-preview { border-top: 1px solid var(--border); max-height: min(68vh, 720px); min-height: 100px; }
+.stage.is-split #reading-panel .note-page { --note-edge: 20px; }
+.stage.is-split #reading-panel .note-cover { margin-top: -24px; }
+@media(max-width: 760px) { .note-page { --note-edge: .8rem; } .note-cover { height: 150px; } }
+
+/* Progress strip has its own row; the page must retain the full scroll area. */
+.reading { grid-template-rows: auto 2px minmax(0, 1fr); }
+
+:is(.note-cover,.cover-choice).cov-6 { background: linear-gradient(125deg,#075985,#0e7490,#115e59); color: white; }
+:is(.note-cover,.cover-choice).cov-7 { background: linear-gradient(125deg,#713f12,#92400e,#5b3424); color: white; }
+:is(.note-cover,.cover-choice).cov-8 { background: linear-gradient(125deg,#881337,#be123c,#9a3412); color: white; }
+:is(.note-cover,.cover-choice).cov-9 { background: linear-gradient(125deg,#164e63,#1e3a8a,#334155); color: white; }
+:is(.note-cover,.cover-choice).cov-10 { background: linear-gradient(125deg,#172554,#312e81,#701a75); color: white; }

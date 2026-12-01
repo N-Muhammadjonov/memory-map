@@ -49,7 +49,11 @@ export function restoreEscapedInlineStyles(source, stash) {
   return source.replace(styleTagPattern(true), (raw, _s, _h, _c, offset) => matched.has(offset) ? stash(matched.get(offset)) : raw);
 }
 
+/** Invisible placeholder that lets a size/format be chosen before any text is typed; never saved. */
+export const CARET_PLACEHOLDER = "\u200B";
+
 export function storedSize(value, inner) {
+  inner = inner ? inner.replaceAll(CARET_PLACEHOLDER, "") : inner;
   return inner && FONT_SIZE_POINTS.includes(Number(value)) ? `<span data-mm-size="${Number(value)}">${inner}</span>` : inner;
 }
 
@@ -90,6 +94,34 @@ export function removeTextStyle(node, wrapper) {
 function eligibleText(node, root) {
   return Boolean(node.data.length && node.parentElement && root.contains(node) &&
     !node.parentElement.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input'));
+}
+
+/** Read actual selected font sizes, including inherited headings and mixed selections. */
+export function selectionFontSize(root, selection) {
+  if (!selection?.rangeCount) return null;
+  const range = selection.getRangeAt(0);
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+  const points = node => {
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || el.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input')) return null;
+    const px = parseFloat(root.ownerDocument.defaultView.getComputedStyle(el).fontSize);
+    return Number.isFinite(px) ? String(Math.round(px * 7.5) / 10) : null;
+  };
+  if (range.collapsed) return points(range.startContainer);
+  const walker = root.ownerDocument.createTreeWalker(root, 4);
+  const sizes = new Set();
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!eligibleText(node, root) || !range.intersectsNode(node)) continue;
+    const start = node === range.startContainer ? range.startOffset : 0;
+    const end = node === range.endContainer ? range.endOffset : node.length;
+    if (end > start) {
+      const size = points(node);
+      if (size !== null) sizes.add(size);
+      if (sizes.size > 1) return "mixed";
+    }
+  }
+  return sizes.values().next().value ?? null;
 }
 
 /** Apply/remove the style to exact selected character spans, including selections spanning blocks. */
@@ -146,6 +178,30 @@ export function exitHighlightAtCaret(root, selection) {
   let wrapper;
   while ((wrapper = plain.parentElement?.closest("mark")) && root.contains(wrapper)) removeTextStyle(plain, wrapper);
   const caret = root.ownerDocument.createRange();caret.setStart(plain,1);caret.collapse(true);
+  selection.removeAllRanges();selection.addRange(caret);
+  return true;
+}
+
+/** Collapsed caret: start (or, with value=null, end) a size run so the NEXT typed characters use it. */
+export function startSizeAtCaret(root, selection, value) {
+  if (!selection?.rangeCount || !selection.isCollapsed || !root.contains(selection.anchorNode)) return false;
+  if (value !== null && !FONT_SIZE_POINTS.includes(Number(value))) return false;
+  const anchor = selection.anchorNode.nodeType === 3 ? selection.anchorNode.parentElement : selection.anchorNode;
+  if (!anchor || anchor.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input')) return false;
+  const doc = root.ownerDocument;
+  const placeholder = doc.createTextNode(CARET_PLACEHOLDER);
+  selection.getRangeAt(0).insertNode(placeholder);
+  let existing;
+  while ((existing = placeholder.parentElement?.closest("span[data-mm-size]")) && root.contains(existing)) removeTextStyle(placeholder, existing);
+  if (value !== null) {
+    const wrapper = doc.createElement("span");
+    wrapper.dataset.mmSize = String(Number(value));
+    placeholder.before(wrapper);
+    wrapper.append(placeholder);
+  }
+  for (const stale of root.querySelectorAll("span[data-mm-size]:empty")) stale.remove();
+  const caret = doc.createRange();
+  caret.setStart(placeholder, 1);caret.collapse(true);
   selection.removeAllRanges();selection.addRange(caret);
   return true;
 }

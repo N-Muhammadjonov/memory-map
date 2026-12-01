@@ -20,10 +20,10 @@ if sys.platform == "win32":  # publisher shown in the file's Properties and in W
     from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
                                                      VarFileInfo, VarStruct, VSVersionInfo)
     version = VSVersionInfo(
-        ffi=FixedFileInfo(filevers=(49, 0, 0, 0), prodvers=(49, 0, 0, 0)),
+        ffi=FixedFileInfo(filevers=(50, 0, 0, 0), prodvers=(50, 0, 0, 0)),
         kids=[StringFileInfo([StringTable("040904B0", [
             StringStruct("CompanyName", "Nurmuhammad"), StringStruct("FileDescription", "Memory map"),
-            StringStruct("ProductName", "Memory map"), StringStruct("ProductVersion", "49"),
+            StringStruct("ProductName", "Memory map"), StringStruct("ProductVersion", "50"),
             StringStruct("LegalCopyright", "Nurmuhammad"), StringStruct("OriginalFilename", "MemoryMap.exe")])]),
               VarFileInfo([VarStruct("Translation", [1033, 1200])])])
 
@@ -37,7 +37,7 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 mac_identity = os.environ.get("APPLE_SIGN_IDENTITY") if sys.platform == "darwin" and os.environ.get("APPLE_CERT_BASE64") else None
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="MemoryMap", console=True, upx=False,
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="MemoryMap", console=sys.platform != "win32", upx=False,
           codesign_identity=mac_identity,
           **({"version": version, "icon": "assets/memory-map.ico"} if version else {}))
 
@@ -48,8 +48,8 @@ if sys.platform == "darwin":
                   console=False, upx=False, codesign_identity=mac_identity)
     app_dir = COLLECT(app_exe, a.binaries, a.datas, strip=False, upx=False, name="MemoryMapGUI")
     app_bundle = BUNDLE(app_dir, name="Memory map.app", icon="assets/memory-map.icns",
-                        bundle_identifier="com.memorymap.app", version="49.0",
+                        bundle_identifier="com.memorymap.app", version="50.0",
                         info_plist={"CFBundleDisplayName": "Memory map", "CFBundleName": "Memory map",
-                                    "CFBundleVersion": "49", "NSHighResolutionCapable": True,
+                                    "CFBundleVersion": "50", "NSHighResolutionCapable": True,
                                     "NSMicrophoneUsageDescription": "Memory map uses your microphone when you choose Voice to dictate a note.",
                                     "NSSpeechRecognitionUsageDescription": "Memory map converts your speech to note text when you choose Voice."})

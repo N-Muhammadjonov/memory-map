@@ -38,6 +38,7 @@ import build_config
 import hosting
 import markdown_mirror
 import settings
+import ui_prefs
 from telemetry import VERSION, Telemetry, check_for_updates
 from update_manager import UpdateManager
 from account_auth import AccountClient
@@ -71,6 +72,7 @@ STATIC = {
     "/assets/memory-map.svg": ("assets/memory-map.svg", "image/svg+xml"),
     "/assets/memory-map-192.png": ("assets/memory-map-192.png", "image/png"),
     "/assets/memory-map-512.png": ("assets/memory-map-512.png", "image/png"),
+    "/prefs-boot.js": ("prefs-boot.js", "text/javascript"),
     "/i18n.js": ("i18n.js", "text/javascript"),
     "/home.js": ("home.js", "text/javascript"),
     "/tour.js": ("tour.js", "text/javascript"),
@@ -481,6 +483,17 @@ class Handler(BaseHTTPRequestHandler):
                         return
             if not api:
                 raise VaultError("Page not found.", 404)
+            if route == "/api/ui-prefs" and self.command in {"GET", "POST"}:
+                prefs_path = self.server.vault.path.with_name("ui-prefs.json")
+                if self.command == "POST":
+                    body = self.read_json(ui_prefs.MAX_REQUEST)
+                    try:
+                        self.write_json({"prefs": ui_prefs.save(prefs_path, body.get("set"), body.get("remove"))})
+                    except ValueError as error:
+                        raise VaultError(str(error), 400) from error
+                else:
+                    self.write_json({"prefs": ui_prefs.load(prefs_path)})
+                return
             if route not in {"/api/status", "/api/account"}:
                 with self.server.mutex:
                     if not self.server.session_status()["authenticated"]:
@@ -1359,7 +1372,10 @@ def main() -> None:
     launch_mode = parser.add_mutually_exclusive_group()
     launch_mode.add_argument("--no-browser", action="store_true", help="Run headless and print the local URL")
     launch_mode.add_argument("--browser", action="store_true", help="Explicitly open the workspace in the default browser")
+    parser.add_argument("--ready-file", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.ready_file and not args.no_browser:
+        parser.error("--ready-file requires --no-browser")
     if args.check_auth_service:
         if configured_account().google_available() is not True:
             raise SystemExit("Google account service is unavailable or HTTPS verification failed.")
@@ -1383,6 +1399,11 @@ def main() -> None:
         with vault.process_lock(), Server(vault, backup_dir, port=args.port, ai_developer=args.ai_dev,
                                                 account=configured_account(path)) as server:
             url = f"{server.origin}/#{server.token}"
+            if args.ready_file:
+                # Explicit, private test handoff for the windowed executable (no stdout).
+                fd = os.open(args.ready_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as ready:
+                    ready.write(url)
             print(f"Memory map is running: {url}\nClose this window to quit.", flush=True)
             print(f"AI Brain API: {server.origin}/api/agent/health", flush=True)
             print(f"Vault: {path}", flush=True)
@@ -1414,9 +1435,9 @@ def main() -> None:
         raise SystemExit(f"Xotira: {error}") from error
 
 
-def report_macos_startup_error(error: BaseException) -> None:
-    """Keep native startup failures visible instead of silently closing Finder apps."""
-    if sys.platform != "darwin" or not getattr(sys, "frozen", False) or any(arg in sys.argv for arg in ("--no-browser", "--browser", "--restore-zip", "--check-auth-service")):
+def report_desktop_startup_error(error: BaseException) -> None:
+    """Keep native startup failures visible instead of silently closing GUI apps."""
+    if sys.platform not in ("darwin", "win32") or not (getattr(sys, "frozen", False) or Path(sys.executable).stem.lower() == "pythonw") or any(arg in sys.argv for arg in ("--no-browser", "--browser", "--restore-zip", "--check-auth-service")):
         return
     try:
         import traceback
@@ -1429,6 +1450,10 @@ def report_macos_startup_error(error: BaseException) -> None:
             log.writelines(traceback.format_exception(error))
     except OSError:
         pass
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, str(error)[:350] + "\n\nDetails: " + str(default_vault().parent / "launch-error.log"), "Memory Map could not start", 0x10)
+        return
     try:
         from AppKit import NSAlert, NSApplication
         NSApplication.sharedApplication()
@@ -1442,16 +1467,43 @@ def report_macos_startup_error(error: BaseException) -> None:
         return
 
 
+def restore_worker_stdio() -> None:
+    """The windowed Windows bootloader can omit Python's redirected standard streams."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    get_handle = ctypes.windll.kernel32.GetStdHandle
+    get_handle.argtypes = [wintypes.DWORD]
+    get_handle.restype = wintypes.HANDLE
+    for attr, number, mode, flags in (("stdin", -10, "r", os.O_RDONLY), ("stdout", -11, "w", os.O_WRONLY)):
+        if getattr(sys, attr) is not None:
+            continue
+        handle = get_handle(number & 0xffffffff)
+        if handle in (None, 0, ctypes.c_void_p(-1).value):
+            raise RuntimeError("The isolated worker requires redirected standard streams.")
+        fd = msvcrt.open_osfhandle(handle, flags | os.O_BINARY)
+        setattr(sys, attr, os.fdopen(fd, mode, encoding="utf-8"))
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--snippet-worker"]:
+    worker_mode = sys.argv[1:] == ["--snippet-worker"]
+    if worker_mode:
+        restore_worker_stdio()
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+    if worker_mode:
         snippet_worker()
     else:
         try:
             main()
         except SystemExit as error:
             if isinstance(error.code, str):
-                report_macos_startup_error(error)
+                report_desktop_startup_error(error)
             raise
         except Exception as error:
-            report_macos_startup_error(error)
+            report_desktop_startup_error(error)
             raise

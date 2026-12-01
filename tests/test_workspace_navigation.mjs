@@ -26,7 +26,7 @@ function runWorkspaceFlow(handlers = {}) {
   };
   return runInNewContext(viewFunctions + fileFunctions + noteFunctions + historyFunctions +
     "({state, viewer, setView, openFile, openNote, forgetNotes})", {
-    state, viewer, $: () => element, document: {querySelector: () => null}, inlineMindViews: new Map(),
+    state, viewer, $: () => element, document: {querySelector: () => null}, inlineMindViews: new Map(), inlineFile: null,
     dbView: {render() {}}, graph: {resize() {}, startLoop() {}},
     syncPlanningNav() {}, renderTabs() {}, renderHomeView() {}, track() {}, VIEW_FEATURES: {}, syncDetails() {}, renderMindMaps() {},
     stopVoiceDictation() {},

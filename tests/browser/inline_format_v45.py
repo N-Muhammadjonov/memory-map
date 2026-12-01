@@ -1,5 +1,7 @@
 """Real browser regression: selected text size/color, precise reformatting, saved markup, Space exit."""
 import os
+import io
+import zipfile
 
 from playwright.sync_api import expect, sync_playwright
 from layout_v23 import boot
@@ -75,8 +77,13 @@ def main():
             page.locator("#font-size-select").select_option("72")
             assert sized(page,72)==[]
             select_chars(page,11,16)
+            expect(page.locator("#font-size-select")).to_have_value("12")
             page.locator('#font-size-select').select_option('24')
             assert sized(page,24)==["gamma"], sized(page,24)
+            select_chars(page,11,16)
+            expect(page.locator("#font-size-select")).to_have_value("24")
+            select_chars(page,0,16)
+            expect(page.locator("#font-size-select")).to_have_value("mixed")
             assert page.locator('.notion-doc span[data-mm-size="24"]').evaluate('(node)=>getComputedStyle(node).fontSize')=="32px"
             select_chars(page,12,14)
             page.locator('#font-size-select').select_option('12')
@@ -97,6 +104,30 @@ def main():
             assert sized(page,18)==["b"] and sized(page,24)==["g","ma"]
             assert marked(page,"green")==["b","a"]
             expect(page.locator(".notion-doc p").first).to_have_text("Alpha beta gamma")
+
+            # V50: cover and attachment preview stay inside the active note.
+            page.click("#cycle-cover")
+            page.locator(".cover-choice.cov-10").click()
+            expect(page.locator("#note-cover")).to_be_visible()
+            expect(page.locator("#note-cover-symbol")).to_have_text("🌌")
+            page.click("#cycle-cover")
+            page.locator('#page-icon-gallery button[aria-label="Page icon 📚"]').click()
+            expect(page.locator("#note-page-icon")).to_have_text("📚")
+            page.click("#note-width")
+            expect(page.locator("#note-width")).to_have_attribute("aria-pressed", "true")
+            page.click("#note-width")
+            docx = io.BytesIO()
+            with zipfile.ZipFile(docx, "w") as archive:
+                archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>V50 document text</w:t></w:r></w:p></w:body></w:document>')
+            page.locator("#attachment-file").set_input_files({"name": "Inline.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "buffer": docx.getvalue()})
+            expect(page.locator("#inline-file-list .note-file-preview")).to_contain_text("V50 document text", timeout=20000)
+            expect(page.locator("#reading-panel")).to_be_visible()
+            page.click("#nav-home")
+            page.locator("#home-panel").get_by_role("button",name=title,exact=True).click()
+            expect(page.locator("#note-cover-symbol")).to_have_text("🌌")
+            expect(page.locator("#note-page-icon")).to_have_text("📚")
+            page.locator("#inline-file-list .note-file-toggle").click()
+            expect(page.locator("#inline-file-list .note-file-preview")).to_contain_text("V50 document text", timeout=20000)
 
             make_note(page,"Highlight Space exit","start highlight end")
             select_chars(page,6,15)
