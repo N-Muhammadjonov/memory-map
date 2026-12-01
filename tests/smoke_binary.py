@@ -20,6 +20,8 @@ PASSWORD = "disposable-binary-smoke-password"
 
 def main() -> None:
     binary = os.path.abspath(sys.argv[1])
+    subprocess.run([binary, "--check-spelling"], check=True, timeout=100)
+    print("PASS bundled offline English spelling dictionary")
     if os.name == "nt":
         worker = subprocess.run([binary, "--snippet-worker"], input=json.dumps({"language": "sql", "source": "SELECT 42;"}).encode(), capture_output=True, timeout=100)
         assert worker.returncode == 0 and "42" in json.loads(worker.stdout)["output"], "Windowed worker pipes failed"
@@ -58,7 +60,7 @@ def main() -> None:
                 with urlopen(request, timeout=20) as response:
                     return response.status, response.read()
 
-            for asset in ["/", "/app.js", "/home.js", "/i18n.js", "/inline-format.js", "/styles.css", "/pdf/pdf.mjs", "/vendor/katex.mjs", "/assets/memory-map.svg", "/assets/memory-map-192.png", "/assets/memory-map-512.png"]:
+            for asset in ["/", "/app.js", "/home.js", "/i18n.js", "/inline-format.js", "/spelling.js", "/templates.js", "/styles.css", "/pdf/pdf.mjs", "/vendor/katex.mjs", "/assets/memory-map.svg", "/assets/memory-map-192.png", "/assets/memory-map-512.png"]:
                 assert request(asset)[0] == 200, asset
             state = json.loads(request("/api/status")[1])
             assert state["unlocked"] is False and state["authenticated"] is False

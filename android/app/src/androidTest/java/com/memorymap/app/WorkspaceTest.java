@@ -68,6 +68,7 @@ public class WorkspaceTest {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         if (!Python.isStarted()) Python.start(new AndroidPlatform(context));
         com.chaquo.python.PyObject entry = Python.getInstance().getModule("android_entry");
+        assertTrue("Bundled Android spelling dictionary must work offline", Python.getInstance().getModule("spelling").callAttr("verify_dictionary").toBoolean());
         File folder = new File(context.getCacheDir(), "workspace-test-" + System.nanoTime());
         assertTrue(folder.mkdirs());
         com.chaquo.python.PyObject directPath = Python.getInstance().getModule("pathlib")

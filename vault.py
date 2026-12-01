@@ -1282,6 +1282,29 @@ class Vault:
             self._announce_unpublished([note_id])
         return self.get_note(note_id)
 
+    def trash_notes(self, ids: Any) -> list[str]:
+        """Move an explicitly selected group to Trash atomically; no permanent deletion."""
+        cipher = self.require_unlocked()
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 20_000 or any(not isinstance(i, str) or not NOTE_ID.fullmatch(i) for i in ids):
+            raise VaultError("Invalid group of notes.")
+        ids = list(dict.fromkeys(ids))
+        prepared = []
+        locked = self.locked_note_ids()
+        for ident in ids:
+            old = self.notes.get(ident)
+            if old is None or old.trashed or old.storage_only or ident in locked:
+                raise VaultError("A selected note is unavailable or locked; no notes were moved.", 409)
+            prepared.append(replace(old, trashed=True, revision=old.revision + 1,
+                                    updated=datetime.now().isoformat(timespec="milliseconds")))
+        with self.connection() as database, database:
+            for note in prepared:
+                self._store(database, cipher, note)
+                self._unpublish(database, note.id)
+        self.notes.update((note.id, note) for note in prepared)
+        self.changes += len(prepared)
+        self._announce_unpublished(ids)
+        return ids
+
     def _announce_unpublished(self, note_ids: list[str]) -> None:
         if self.unpublished_hook:
             try:
@@ -1311,6 +1334,7 @@ class Vault:
         cipher = self.require_unlocked()
         if any(not isinstance(value, str) or not NOTE_ID.fullmatch(value) for value in (note_id, file_id)):
             raise VaultError("Invalid file selected.")
+        self.require_note_unlocked(note_id)
         with self.connection() as database, database:
             row = database.execute("SELECT name FROM attachments WHERE note_id = ? AND id = ?",
                                    (note_id, file_id)).fetchone()

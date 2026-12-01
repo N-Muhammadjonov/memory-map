@@ -86,6 +86,7 @@ STATIC = {
     "/graph.js": ("graph.js", "text/javascript"),
     "/notion-editor.js": ("notion-editor.js", "text/javascript"),
     "/inline-format.js": ("inline-format.js", "text/javascript"),
+    "/spelling.js": ("spelling.js", "text/javascript"),
     "/editor.js": ("editor.js", "text/javascript"),
     "/database-view.js": ("database-view.js", "text/javascript"),
     "/work-planning.js": ("work-planning.js", "text/javascript"),
@@ -762,7 +763,11 @@ class Handler(BaseHTTPRequestHandler):
             with vault.passive(), vault.ai_scope():
                 self.handle_agent_api(route, query, body)
             return
-        vault.require_unlocked(touch=route != "/api/reminders" or post)
+        vault.require_unlocked(touch=route != "/api/spelling" and (route != "/api/reminders" or post))
+        if route == "/api/spelling" and post:
+            from spelling import misspelled_words
+            self.write_json({"misspelled": misspelled_words(body.get("words"))})
+            return
         if route == "/api/voice":
             voice = self.server.voice
             identifier = body.get("id", "") if post else query.get("id", [""])[0]
@@ -877,6 +882,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/trash" and post:
             action = body.get("action")
+            if action == "move-notes":
+                self.write_json({"ids": vault.trash_notes(body.get("ids"))})
+                return
             attachment = body.get("file")
             if isinstance(attachment, dict) and action in ("move", "restore", "delete"):
                 vault.trash_attachment(attachment.get("noteId"), attachment.get("id"), action)
@@ -1369,6 +1377,7 @@ def main() -> None:
     parser.add_argument("--restore-zip", type=Path, help="Restore a portable ZIP to a new vault")
     parser.add_argument("--ai-dev", action="store_true", help="Enable offline AI developer mode")
     parser.add_argument("--check-auth-service", action="store_true", help="Check verified Google HTTPS connectivity without opening a vault")
+    parser.add_argument("--check-spelling", action="store_true", help=argparse.SUPPRESS)
     launch_mode = parser.add_mutually_exclusive_group()
     launch_mode.add_argument("--no-browser", action="store_true", help="Run headless and print the local URL")
     launch_mode.add_argument("--browser", action="store_true", help="Explicitly open the workspace in the default browser")
@@ -1376,6 +1385,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.ready_file and not args.no_browser:
         parser.error("--ready-file requires --no-browser")
+    if args.check_spelling:
+        from spelling import verify_dictionary
+        if not verify_dictionary():
+            raise SystemExit("Bundled English spelling dictionary failed verification.")
+        return
     if args.check_auth_service:
         if configured_account().google_available() is not True:
             raise SystemExit("Google account service is unavailable or HTTPS verification failed.")
@@ -1437,7 +1451,7 @@ def main() -> None:
 
 def report_desktop_startup_error(error: BaseException) -> None:
     """Keep native startup failures visible instead of silently closing GUI apps."""
-    if sys.platform not in ("darwin", "win32") or not (getattr(sys, "frozen", False) or Path(sys.executable).stem.lower() == "pythonw") or any(arg in sys.argv for arg in ("--no-browser", "--browser", "--restore-zip", "--check-auth-service")):
+    if sys.platform not in ("darwin", "win32") or not (getattr(sys, "frozen", False) or Path(sys.executable).stem.lower() == "pythonw") or any(arg in sys.argv for arg in ("--no-browser", "--browser", "--restore-zip", "--check-auth-service", "--check-spelling")):
         return
     try:
         import traceback

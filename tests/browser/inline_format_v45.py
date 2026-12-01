@@ -153,19 +153,22 @@ def main():
               const result={paragraphs:root.querySelectorAll('p').length,marks:[...root.querySelectorAll('mark')].map(m=>m.textContent).join(''),bold:root.querySelector('strong').textContent,roundtrip:restored.textContent,preview:preview.querySelector('[data-mm-size="24"] mark[data-hl="blue"] strong')?.textContent};root.remove();return result;
             }""")
             assert result=={"paragraphs":2,"marks":"rst linesec","bold":"first","roundtrip":"first linesecond tail","preview":"sample"},result
-            # All sidebar content shares one scroll container, not just the notes list.
+            # Header/search and footer stay fixed; only middle content scrolls.
             page.set_viewport_size({"width":1280,"height":390})
             scroll = page.locator(".library").evaluate("""el => {
-                const nav = el.querySelector(".side-nav");
-                const before = nav.getBoundingClientRect().top;
-                el.scrollTop = el.scrollHeight;
-                return {outer: el.scrollTop, moved: before - nav.getBoundingClientRect().top,
-                        notes: getComputedStyle(el.querySelector(".notes")).overflowY};
+                const mid=el.querySelector('.library-scroll'), nav=el.querySelector('.side-nav');
+                const start=nav.getBoundingClientRect().top, header=el.querySelector('.sidebar-top').getBoundingClientRect().top, footer=el.querySelector('.sidebar-bottom').getBoundingClientRect().top;
+                mid.scrollTop=mid.scrollHeight;
+                return {outer: el.scrollTop, middle: mid.scrollTop, moved: start-nav.getBoundingClientRect().top,
+                        header: el.querySelector('.sidebar-top').getBoundingClientRect().top-header,
+                        footer: el.querySelector('.sidebar-bottom').getBoundingClientRect().top-footer};
             }""")
-            assert scroll["outer"] > 0 and scroll["moved"] > 0 and scroll["notes"] == "visible", scroll
+            assert scroll["outer"] == 0 and scroll["middle"] > 0 and scroll["moved"] > 0 and abs(scroll["header"]) < 1 and abs(scroll["footer"]) < 1, scroll
             page.set_viewport_size({"width":1280,"height":800})
             expect(page.locator("#font-size-select")).to_be_visible()
             expect(page.locator("#spell-toggle")).to_be_hidden()
+            if not page.locator("#language-menu summary").is_visible():
+                page.locator("#file-menu summary").click()
             page.locator("#language-menu summary").click()
             expect(page.locator("#spell-toggle")).to_be_visible()
             original_spell = page.locator("#spell-toggle").get_attribute("aria-checked")

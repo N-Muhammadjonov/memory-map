@@ -4,6 +4,7 @@ export class TrashDrop {
     this.canDrag = canDrag;
     this.move = move;
     this.entry = null;
+    this.preview = null;
     for (const target of targets) {
       const accept = event => {
         if (!this.entry || !this.canDrag()) return;
@@ -48,6 +49,8 @@ export class TrashDrop {
 
   clear() {
     this.entry = null;
+    this.preview?.remove();
+    this.preview = null;
     for (const target of this.targets) target.classList.remove("is-drop-target", "is-drop-ready");
   }
 
@@ -55,6 +58,22 @@ export class TrashDrop {
     const entry = this.entry;
     this.clear();
     if (entry && this.canDrag()) this.move(entry);
+  }
+
+  showPreview(control, event, native = false) {
+    if (!document.body) return;
+    this.preview?.remove();
+    const preview = document.createElement("div");
+    preview.className = "drag-preview";
+    preview.textContent = `${this.entry?.kind === "folder" ? "📁" : this.entry?.kind === "file" ? "📎" : "📝"} ${control.title || control.textContent?.replace("⠿", "").trim() || "Item"}`;
+    Object.assign(preview.style, {left: `${Math.max(0, Math.min(event.clientX || 0, innerWidth - 300))}px`, top: `${Math.max(0, Math.min(event.clientY || 0, innerHeight - 42))}px`});
+    document.body.append(preview);
+    this.preview = preview;
+    if (native && event.dataTransfer?.setDragImage) {
+      event.dataTransfer.setDragImage(preview, 12, 16);
+      // WebKit needs the element in the rendered document during dragstart.
+      requestAnimationFrame(() => { if (this.preview === preview) { preview.remove(); this.preview = null; } });
+    }
   }
 
   bind(control, entry) {
@@ -69,6 +88,7 @@ export class TrashDrop {
       }
       event.dataTransfer.setData("text/plain", entry.id);
       event.dataTransfer.effectAllowed = "move";
+      this.showPreview(control, event, true);
     });
     control.addEventListener("dragend", () => this.clear());
     const grip = document.createElement("span");
@@ -94,6 +114,8 @@ export class TrashDrop {
       if (touch.active && this.entry === entry) {
         event.preventDefault();
         this.highlight(targetAt(event));
+        if (!this.preview) this.showPreview(control, event);
+        else Object.assign(this.preview.style, {left: `${Math.max(0, Math.min(event.clientX + 8, innerWidth - 300))}px`, top: `${Math.max(0, event.clientY - 44)}px`});
       }
     });
     const finish = event => {
