@@ -15,7 +15,7 @@ RELATION_TYPES = ("related_to", "belongs_to", "depends_on", "blocks", "cites",
 CHOICES = {
     "status": ("note", "todo", "doing", "done"),
     "priority": ("", "high", "med", "low"),
-    "cover": ("", "cov-1", "cov-2", "cov-3", "cov-4", "cov-5"),
+    "cover": ("", *(f"cov-{index}" for index in range(1, 11))),
     "type": ENTITY_TYPES,
 }
 LEGACY_FIELDS = frozenset(("status", "priority", "due", "icon", "cover"))

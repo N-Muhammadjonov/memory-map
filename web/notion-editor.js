@@ -1,6 +1,6 @@
 import {saveBlob} from "./native-downloads.js";
 import {t} from "./i18n.js";
-import {applyInlineStyle, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS} from "./inline-format.js";
+import {applyInlineStyle, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, selectionFontSize} from "./inline-format.js";
 /**
  * Xotira v8 Unified Rich Document Editor (True Notion + Obsidian Experience)
  * - Single unified contentEditable surface:
@@ -324,6 +324,62 @@ function addContinuation(block) {
   return paragraph;
 }
 
+
+const LIST_LINE = /^(\s*)([-+*]|\d+[.)])\s+(.*)$/;
+const TASK_LINE = /^\s*[-+*]\s+\[[ xX]\]\s+/;
+const listIndent = line => line.match(/^\s*/)[0].replace(/\t/g, "    ").length;
+
+/** Parse consecutive list lines; deeper indentation nests under the previous item. Returns [html, nextIndex]. */
+function parseListBlock(lines, start) {
+  let i = start;
+  const build = (indent, ordered) => {
+    const first = lines[i].match(LIST_LINE);
+    const startAt = ordered ? Number.parseInt(first[2], 10) : 1;
+    const tag = ordered ? "ol" : "ul";
+    let out = `<${tag}${ordered && startAt > 1 && startAt < 100000 ? ` start="${startAt}"` : ""}>`;
+    while (i < lines.length) {
+      const m = lines[i].match(LIST_LINE);
+      if (!m || TASK_LINE.test(lines[i])) break;
+      const level = listIndent(lines[i]);
+      if (level < indent) break;
+      const isOrdered = /\d/.test(m[2]);
+      if (level > indent) {
+        const nested = build(level, isOrdered);
+        out = out.endsWith("</li>") ? `${out.slice(0, -5)}${nested}</li>` : `${out}<li>${nested}</li>`;
+        continue;
+      }
+      if (isOrdered !== ordered) break;
+      out += `<li>${inlineMdToHtml(m[3])}</li>`;
+      i++;
+    }
+    return `${out}</${tag}>`;
+  };
+  const first = lines[i].match(LIST_LINE);
+  return [build(listIndent(lines[i]), /\d/.test(first[2])), i];
+}
+
+/** Serialize a list (and nested lists) to Markdown lines. */
+function listToMarkdown(list, depth = 0) {
+  const ordered = list.tagName.toLowerCase() === "ol";
+  const pad = "    ".repeat(depth);
+  let num = Number.parseInt(list.getAttribute("start") || "1", 10) || 1;
+  const lines = [];
+  for (const li of list.querySelectorAll(":scope > li")) {
+    const own = li.cloneNode(true);
+    own.querySelectorAll(":scope > ul, :scope > ol").forEach(nested => nested.remove());
+    const cb = own.querySelector('input[type="checkbox"]');
+    if (cb) {
+      const span = own.querySelector("span") || own;
+      lines.push(`${pad}- [${cb.checked ? "x" : " "}] ${inlineDomToMd(span).trim()}`);
+    } else {
+      const text = inlineDomToMd(own).trim();
+      if (text || !li.querySelector(":scope > ul, :scope > ol")) lines.push(`${pad}${ordered ? `${num++}.` : "-"} ${text}`);
+    }
+    for (const nested of li.querySelectorAll(":scope > ul, :scope > ol")) lines.push(...listToMarkdown(nested, depth + 1));
+  }
+  return lines;
+}
+
 /** Convert Markdown document into clean semantic HTML inside one unified editable surface. */
 export function markdownToDocHtml(markdown) {
   if (!markdown || !markdown.trim()) return "<p><br></p>";
@@ -450,25 +506,11 @@ export function markdownToDocHtml(markdown) {
       continue;
     }
 
-    // Unordered list
-    if (/^\s*[-+*]\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*[-+*]\s+/.test(lines[i]) && !/^\s*[-+*]\s+\[[ xX]\]\s+/.test(lines[i])) {
-        items.push(`<li>${inlineMdToHtml(lines[i].replace(/^\s*[-+*]\s+/, ""))}</li>`);
-        i++;
-      }
-      html.push(`<ul>${items.join("")}</ul>`);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const items = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        items.push(`<li>${inlineMdToHtml(lines[i].replace(/^\s*\d+[.)]\s+/, ""))}</li>`);
-        i++;
-      }
-      html.push(`<ol>${items.join("")}</ol>`);
+    // Unordered / ordered list (indented items become nested lists)
+    if (/^\s*[-+*]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+      const [listHtml, next] = parseListBlock(lines, i);
+      html.push(listHtml);
+      i = next;
       continue;
     }
 
@@ -509,7 +551,7 @@ export function markdownToDocHtml(markdown) {
 
 /** Serialize inline DOM nodes back to clean Markdown. */
 function inlineDomToMd(node) {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/\u00a0/g, " ");
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/\u00a0/g, " ").replaceAll(CARET_PLACEHOLDER, "");
   if (node.nodeType !== Node.ELEMENT_NODE) return "";
   const tag = node.tagName.toLowerCase();
   if (tag === "br") return "\n";
@@ -592,19 +634,7 @@ export function docDomToMarkdown(root) {
         blocks.push(lines.map(l => `> ${l}`).join("\n"));
       }
     } else if (tag === "ul" || tag === "ol") {
-      const lines = [];
-      let num = 1;
-      for (const li of child.querySelectorAll(":scope > li")) {
-        const cb = li.querySelector('input[type="checkbox"]');
-        if (cb) {
-          const span = li.querySelector("span") || li;
-          lines.push(`- [${cb.checked ? "x" : " "}] ${inlineDomToMd(span).trim()}`);
-        } else if (tag === "ol") {
-          lines.push(`${num++}. ${inlineDomToMd(li).trim()}`);
-        } else {
-          lines.push(`- ${inlineDomToMd(li).trim()}`);
-        }
-      }
+      const lines = listToMarkdown(child);
       if (lines.length) blocks.push(lines.join("\n"));
     } else {
       const text = inlineDomToMd(child).replace(/\n+$/, "");
@@ -1117,33 +1147,69 @@ export class NotionEditor {
       this.updateBubble();
     });
     const fontPick = document.getElementById("font-size-select");
-    let fontRange = null;
+    let fontRange = null, fontCaret = null;
     const captureFontRange = () => {
       const selection = window.getSelection();
-      fontRange = selection?.rangeCount && !selection.isCollapsed &&
-        this.doc.contains(selection.getRangeAt(0).startContainer) &&
-        this.doc.contains(selection.getRangeAt(0).endContainer)
-        ? selection.getRangeAt(0).cloneRange() : null;
+      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
+      const inDoc = Boolean(focused && selection?.rangeCount && this.doc.contains(selection.getRangeAt(0).startContainer) &&
+        this.doc.contains(selection.getRangeAt(0).endContainer));
+      fontRange = inDoc && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+      fontCaret = inDoc && selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
     };
-    fontPick?.addEventListener("pointerdown", captureFontRange);
-    fontPick?.addEventListener("focus", () => { if (document.activeElement !== fontPick || !fontRange) captureFontRange(); });
-    const captureFontRangeIfSelected = () => {
-      const selection = window.getSelection();
-      if (selection?.rangeCount && !selection.isCollapsed && this.doc.contains(selection.getRangeAt(0).startContainer)) captureFontRange();
+    const syncFontSize = () => {
+      if (!fontPick || document.activeElement === fontPick) return;
+      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
+      const size = this.readOnly || !focused ? null : selectionFontSize(this.doc, window.getSelection());
+      fontPick.querySelector('[data-current-size]')?.remove();
+      if (size && size !== "mixed" && !FONT_SIZE_POINTS.includes(Number(size))) {
+        const option = new Option(`${size} pt`, size);
+        option.dataset.currentSize = "true";
+        option.disabled = true;
+        fontPick.append(option);
+      }
+      fontPick.value = size || "";
     };
+    this.syncFontSize = syncFontSize;
+    this.resetFontRange = () => { fontRange = null; fontCaret = null; };
+    document.addEventListener("selectionchange", () => {
+      if (document.activeElement === this.doc) captureFontRange();
+      syncFontSize();
+    });
+    document.addEventListener("focusin", event => {
+      if (event.target !== fontPick && !this.doc.contains(event.target)) { fontRange = null; fontCaret = null; }
+      syncFontSize();
+    });
+    fontPick?.addEventListener("pointerdown", () => { if (document.activeElement !== fontPick) captureFontRange(); });
+    fontPick?.addEventListener("blur", () => { fontRange = null; fontCaret = null; syncFontSize(); });
+    for (const control of document.querySelectorAll('[data-note-format]')) {
+      control.addEventListener('pointerdown', event => event.preventDefault());
+      control.addEventListener('click', () => {
+        if (this.readOnly || !this.doc.contains(window.getSelection()?.anchorNode) || !this.doc.contains(window.getSelection()?.focusNode)) return;
+        document.execCommand(control.dataset.noteFormat);
+        this.emit();
+        this.updateBubble();
+      });
+    }
     fontPick?.addEventListener("change", () => {
       if (this.readOnly || !fontPick.value) return;
       const value = fontPick.value === "default" ? null : fontPick.value;
       if (value === null || FONT_SIZE_POINTS.includes(Number(value))) {
-        captureFontRangeIfSelected();
+        if (document.activeElement === this.doc) captureFontRange();
         if (fontRange && this.doc.contains(fontRange.startContainer) && this.doc.contains(fontRange.endContainer) && !fontRange.collapsed) {
           this.bubbleRange = fontRange;
           this.restoreBubbleSelection();
           if (applyInlineStyle(this.doc, window.getSelection(), "size", value)) this.emit();
+        } else if (fontCaret && this.doc.contains(fontCaret.startContainer)) {
+          // No selection: the chosen size applies to the text typed next.
+          const caret = fontCaret.cloneRange();
+          this.doc.focus({preventScroll: true});
+          const selection = window.getSelection();
+          selection.removeAllRanges();selection.addRange(caret);
+          if (startSizeAtCaret(this.doc, selection, value)) this.emit();
         }
       }
-      fontRange = null;
-      fontPick.value = "";
+      fontRange = null;fontCaret = null;
+      syncFontSize();
       this.updateBubble();
     });
     const blockPick = this.bubble.querySelector(".bubble-block-pick");
@@ -1156,6 +1222,40 @@ export class NotionEditor {
       this.emit();
       this.bubble.hidden = true;
     });
+  }
+
+  moveListItem(item, outdent, sel) {
+    const {anchorNode, anchorOffset} = sel;
+    const list = item.parentElement;
+    if (outdent) {
+      const parentItem = list.parentElement?.closest("li");
+      if (!parentItem || !this.doc.contains(parentItem)) return false;
+      const following = [];
+      for (let next = item.nextElementSibling; next; next = next.nextElementSibling) following.push(next);
+      if (following.length) {
+        const sub = list.cloneNode(false);
+        sub.removeAttribute("start");
+        following.forEach(node => sub.append(node));
+        item.append(sub);
+      }
+      parentItem.after(item);
+      if (!list.children.length) list.remove();
+    } else {
+      const previous = item.previousElementSibling;
+      if (!previous || previous.tagName !== "LI") return false;
+      let sub = Array.from(previous.children).findLast(child => child.matches("ul, ol"));
+      if (!sub) {
+        sub = this.doc.ownerDocument.createElement(list.tagName.toLowerCase());
+        previous.append(sub);
+      }
+      sub.append(item);
+    }
+    if (anchorNode && item.contains(anchorNode)) {
+      const range = document.createRange();
+      range.setStart(anchorNode, anchorOffset);range.collapse(true);
+      sel.removeAllRanges();sel.addRange(range);
+    }
+    return true;
   }
 
   rememberBubbleSelection() {
@@ -1410,7 +1510,9 @@ export class NotionEditor {
     this.doc.contentEditable = String(!readOnly);
     this.bubbleRange = null;
     this.lastHighlightSpace = null;
+    this.resetFontRange?.();
     this.doc.innerHTML = markdownToDocHtml(markdown);
+    this.syncFontSize?.();
     this.hydrateImages();
     this.hydrateMermaid();
     this.hydrateMindMaps();
@@ -1731,6 +1833,16 @@ export class NotionEditor {
         }
         this.lastHighlightSpace = mark;
       } else this.lastHighlightSpace = null;
+    }
+
+    // Tab / Shift+Tab inside a list item nests / un-nests it instead of moving focus out of the editor.
+    if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && !this.readOnly) {
+      const item = anchorEl?.closest?.("li");
+      if (item && this.doc.contains(item) && item.parentElement?.matches("ul, ol") && !item.closest(".n-code-box")) {
+        e.preventDefault();
+        if (this.moveListItem(item, e.shiftKey, sel)) this.emit();
+        return;
+      }
     }
 
     // Inside code block: Enter inserts newline (Shift/Cmd+Enter exits), Tab inserts 2 spaces

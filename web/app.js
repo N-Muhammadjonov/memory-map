@@ -256,7 +256,7 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   state.positions = {};
   state.positionWrites.clear();
   stopVoiceDictation();
-  for (const dlg of ["draw-dialog", "create-dialog", "cmd-dialog", "template-dialog", "path-dialog", "history-dialog", "relations-dialog", "search-dialog", "agent-dialog", "study-dialog", "timer-dialog", "mind-create-dialog", "reminder-dialog", "share-dialog", "transfer-dialog", "a11y-dialog", "onboarding-dialog", "bibtex-dialog", "clipper-dialog", "feedback-dialog", "ai-panel", "recovery-dialog", "note-lock-dialog", "mirror-dialog"]) {
+  for (const dlg of ["draw-dialog", "create-dialog", "cmd-dialog", "template-dialog", "path-dialog", "history-dialog", "relations-dialog", "search-dialog", "agent-dialog", "study-dialog", "timer-dialog", "mind-create-dialog", "reminder-dialog", "share-dialog", "transfer-dialog", "a11y-dialog", "onboarding-dialog", "bibtex-dialog", "clipper-dialog", "feedback-dialog", "ai-panel", "recovery-dialog", "note-lock-dialog", "mirror-dialog", "note-cover-dialog"]) {
     if ($(dlg)?.open) $(dlg).close();
   }
   if ($("account-dialog").open) $("account-dialog").close();
@@ -379,6 +379,8 @@ function clearEditor() {
   stopVoiceDictation();
   clearTimeout(state.timer);
   state.note = null;
+  closeInlineFile();
+  renderInlineFiles();
   renderInlineMindMaps();
   state.dirty = false;
   state.editVersion += 1;
@@ -988,6 +990,56 @@ function renderFiles() {
   if (!files.length) $("files").append(emptyItem("None"));
   $("note-attachments").textContent = files.length ? `Attachments · ${files.length}` : "Attachments";
   renderInlineMindMaps();
+  renderInlineFiles();
+}
+
+// One read-only preview at a time: authenticated local requests, no public URLs.
+let inlineFile = null;
+function closeInlineFile() {
+  inlineFile?.view.close();
+  inlineFile = null;
+}
+function renderInlineFiles(openId = null) {
+  const section = $("note-inline-files"), list = $("inline-file-list");
+  const note = state.note;
+  const files = !note || note.trashed || note.locked || state.trash || !state.unlocked ? [] :
+    note.attachments.filter(file => !file.trashed && fileType(file.name) !== "mindmap" && fileType(file.name) !== "canvas");
+  if (inlineFile && (inlineFile.noteId !== note?.id || !files.some(file => file.id === inlineFile.id))) closeInlineFile();
+  section.hidden = !files.length;
+  $("inline-file-count").textContent = String(files.length);
+  const existing = Array.from(list.children);
+  if (!openId && list.dataset.noteId === (note?.id || "") && existing.length === files.length &&
+      existing.every((card, index) => card.dataset.fileId === files[index].id &&
+        card.dataset.fileName === files[index].name &&
+        (card.querySelector(".note-file-toggle").getAttribute("aria-expanded") === "true") === (inlineFile?.id === files[index].id))) return;
+  list.dataset.noteId = note?.id || "";
+  const cards = files.map(file => {
+    if (inlineFile?.id === file.id) return inlineFile.card;
+    const card = document.createElement("article");
+    card.className = "note-file-card";
+    card.dataset.fileId = file.id;
+    card.dataset.fileName = file.name;
+    const row = document.createElement("div"); row.className = "note-file-row";
+    const toggle = button(file.name, () => {
+      if (inlineFile?.id === file.id) { closeInlineFile(); renderInlineFiles(); return; }
+      closeInlineFile(); renderInlineFiles(file.id);
+    });
+    toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
+    const expand = button("Open full", () => void run(() => openFile(note.id, file, note.id)));
+    const save = button("Download", () => void run(() => download(`/notes/${note.id}/files/${file.id}`, file.name)));
+    row.append(toggle, expand, save); card.append(row);
+    if (file.id === openId) {
+      toggle.setAttribute("aria-expanded", "true");
+      const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
+      heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
+      card.append(heading, tools, body);
+      const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
+      inlineFile = {id: file.id, noteId: note.id, card, view};
+      void view.open(note.id, file, false);
+    }
+    return card;
+  });
+  list.replaceChildren(...cards);
 }
 
 function createInlineMindView(file, noteId) {
@@ -1100,6 +1152,7 @@ function setView(view) {
   $("db-panel").hidden = view !== "db";
   $("mind-library").hidden = view !== "mind";
   $("reading-panel").hidden = !splitActive && view !== "note";
+  if ($("reading-panel").hidden && inlineFile) { closeInlineFile(); renderInlineFiles(); }
   $("viewer-panel").hidden = view !== "file";
   $("tab-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
   $("nav-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
@@ -1359,6 +1412,8 @@ function setSourceMode(source) {
   $("toggle-source").setAttribute("aria-pressed", String(source));
   $("notion-editor").hidden = source;
   $("body").hidden = !source;
+  $("font-size-select").disabled = source || Boolean(state.note?.trashed || state.note?.locked);
+  for (const control of document.querySelectorAll('[data-note-format]')) control.disabled = $("font-size-select").disabled;
   if (!source) notionEditor.setValue($("body").value, Boolean(state.note?.trashed || state.note?.locked));
 }
 
@@ -1420,8 +1475,8 @@ function imageControl(file, label) {
 
 function syncPageProps() {
   const meta = noteFields(state.note);
-  const disabled = Boolean(state.note?.trashed);
-  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "prop-reminder"]) {
+  const disabled = Boolean(state.note?.trashed || state.note?.locked);
+  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "prop-reminder", "note-add-attachment"]) {
     $(id).disabled = disabled;
   }
   $("prop-type").value = meta.type;
@@ -1444,7 +1499,10 @@ function syncPageProps() {
   if (cov) {
     cov.className = "note-cover" + (meta.cover ? " " + meta.cover : "");
     cov.hidden = !meta.cover;
+    $("note-cover-symbol").textContent = COVER_THEMES.find(theme => theme.id === meta.cover)?.emoji || "";
   }
+  $("note-page-icon").textContent = meta.icon || "";
+  $("note-page-icon").hidden = !meta.icon;
 }
 
 function syncReminderInput() {
@@ -1556,6 +1614,7 @@ async function toggleVaultTask(task) {
 function renderEditor(note, historyIndex = null) {
   stopVoiceDictation();
   clearImages();
+  if (state.note?.id !== note.id || note.locked || note.trashed) closeInlineFile();
   if (state.note?.id !== note.id) state.graphFocusId = null;
   state.note = note;
   if (historyIndex !== null) state.histIdx = historyIndex;
@@ -1633,7 +1692,9 @@ async function saveDraft() {
     renderFiles();
     if (state.editVersion === editVersion) {
       state.dirty = false;
-      $("title").value = updated.title;
+      // The server trims the title; do not strip a space the user is still typing (e.g. "Hello |world").
+      const titleField = $("title");
+      if (document.activeElement !== titleField || titleField.value.trim() !== updated.title) titleField.value = updated.title;
       saved("Saved");
     }
     void run(refresh);
@@ -2285,12 +2346,12 @@ async function attachFiles(files, {embedImages = false} = {}) {
   if (large) throw new Error(`“${large.name}” exceeds the 64 MiB attachment limit.`);
   const controller = new AbortController();
   const session = state.session;
-  let attached = 0;
+  let attached = 0, target = null, toOpen = null;
   const embeddedLines = [];
   state.upload = controller;
   updatePickers();
   try {
-    let target = state.note?.trashed ? null : state.note?.id;
+    target = state.note?.trashed ? null : state.note?.id;
     if (!target) {
       const base = files[0].name.replace(/\.[^.]+$/, "").slice(0, 80).trim() || "Files";
       [target] = await newNotes([{title: base, useAvailableTitle: true}]);
@@ -2303,6 +2364,8 @@ async function attachFiles(files, {embedImages = false} = {}) {
       if (state.note?.id === target && !state.note.attachments.some(item => item.id === res.id)) {
         state.note.attachments.push(res);
       }
+      // Show the first document (PDF, Word, Excel, PowerPoint...) right away instead of only listing it.
+      if (!toOpen && OPEN_ON_UPLOAD.has(fileType(res.name)) && !(embedImages && fileType(res.name) === "image")) toOpen = res;
       if (embedImages && /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name)) {
         const alt = res.name.replace(/[\[\]]/g, "");
         embeddedLines.push(`![${alt}](attachment:${res.id})`);
@@ -2330,7 +2393,12 @@ async function attachFiles(files, {embedImages = false} = {}) {
       if (state.library === "files") await run(refreshFiles);
     }
   }
+  if (toOpen && state.unlocked && state.session === session && state.note?.id === target) {
+    closeInlineFile(); renderInlineFiles(toOpen.id);
+    $("note-inline-files").scrollIntoView({block: "nearest"});
+  }
 }
+const OPEN_ON_UPLOAD = new Set(["pdf", "office", "image", "media", "text"]);
 
 // Prevent browser from navigating away when dropping OS files anywhere on the window
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -2606,11 +2674,51 @@ for (const field of ["status", "priority", "due", "type"]) {
     void run(() => updateNoteFields(state.note.id, {[field]: value}));
   });
 }
-const COVERS = ["", "cov-1", "cov-2", "cov-3", "cov-4", "cov-5"];
+const COVER_THEMES = [
+  {id: "", name: "No cover", emoji: ""},
+  {id: "cov-1", name: "Ideas & learning", emoji: "💡"},
+  {id: "cov-2", name: "Nature & wellbeing", emoji: "🌿"},
+  {id: "cov-3", name: "Research & work", emoji: "🔬"},
+  {id: "cov-4", name: "Travel & adventure", emoji: "🏔️"},
+  {id: "cov-5", name: "Creative studio", emoji: "🎨"},
+  {id: "cov-6", name: "Ocean & calm", emoji: "🌊"},
+  {id: "cov-7", name: "Reading & books", emoji: "📚"},
+  {id: "cov-8", name: "Projects & goals", emoji: "🎯"},
+  {id: "cov-9", name: "Technology", emoji: "💻"},
+  {id: "cov-10", name: "Space & discovery", emoji: "🌌"},
+];
+const PAGE_ICONS = ["", "📚", "📝", "💡", "🎯", "🧠", "💻", "📊", "🗓️", "🌿", "✈️", "🎨", "🔬", "💼", "⭐", "🏠"];
 $("cycle-cover").addEventListener("click", () => {
-  if (!state.note) return;
-  const next = COVERS[(COVERS.indexOf(noteFields(state.note).cover) + 1) % COVERS.length];
-  void run(() => updateNoteFields(state.note.id, {cover: next}));
+  const note = state.note;
+  if (!note || note.locked || note.trashed) return;
+  const meta = noteFields(note), dialog = $("note-cover-dialog");
+  const choose = patch => { dialog.close(); void run(() => updateNoteFields(note.id, patch)); };
+  $("cover-gallery").replaceChildren(...COVER_THEMES.map(theme => {
+    const card = button(`${theme.emoji} ${theme.name}`.trim(), () => choose({cover: theme.id}));
+    card.className = `cover-choice ${theme.id}`;
+    card.setAttribute("aria-pressed", String(meta.cover === theme.id));
+    return card;
+  }));
+  $("page-icon-gallery").replaceChildren(...PAGE_ICONS.map(icon => {
+    const card = button(icon || "None", () => choose({icon}));
+    card.setAttribute("aria-label", icon ? `Page icon ${icon}` : "Remove page icon");
+    card.setAttribute("aria-pressed", String(meta.icon === icon));
+    return card;
+  }));
+  dialog.showModal();
+});
+$("close-cover-dialog").addEventListener("click", () => $("note-cover-dialog").close());
+$("note-add-attachment").addEventListener("click", () => $("attachment-file").click());
+function applyNoteWidth(wide) {
+  $("reading-panel").classList.toggle("note-wide", wide);
+  $("note-width").setAttribute("aria-pressed", String(wide));
+  $("note-width").textContent = wide ? "Normal width" : "Full width";
+}
+try { applyNoteWidth(localStorage.getItem("memorymap-note-wide") === "1"); } catch {}
+$("note-width").addEventListener("click", () => {
+  const wide = !$("reading-panel").classList.contains("note-wide");
+  applyNoteWidth(wide);
+  try { localStorage.setItem("memorymap-note-wide", wide ? "1" : "0"); } catch {}
 });
 
 function renderRelations() {
@@ -3113,9 +3221,8 @@ async function closeFileTab() {
 $("viewer-close").addEventListener("click", () => void run(closeFileTab));
 $("tab-file-close").addEventListener("click", () => void run(closeFileTab));
 $("note-attachments").addEventListener("click", () => {
-  setInspector(true);
-  $("files").focus({preventScroll: true});
-  $("files").scrollIntoView({block: "nearest"});
+  if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
+  else { setInspector(true); $("files").focus({preventScroll: true}); }
 });
 $("viewer-trash").addEventListener("click", () => {
   if (viewer.active) {

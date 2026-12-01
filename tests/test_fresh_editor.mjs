@@ -13,7 +13,7 @@ test("the first successful upload stays visible if the second file fails", async
   const refreshes = [];
   const attachFiles = runInNewContext(app.slice(start, end) + "attachFiles", {
     state, AbortController, URLSearchParams, MAX_ATTACHMENT: 16,
-    updatePickers() {}, status() {},
+    updatePickers() {}, status() {}, fileType: name => (name.endsWith(".png") ? "image" : "text"), async openFile() {},
     async newNotes([draft]) {
       assert.equal(draft.title, "Scene #1");
       assert.equal(draft.useAvailableTitle, true);

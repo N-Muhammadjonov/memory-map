@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import struct
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.parse import parse_qs, urlsplit
@@ -18,16 +20,32 @@ PASSWORD = "disposable-binary-smoke-password"
 
 def main() -> None:
     binary = os.path.abspath(sys.argv[1])
+    if os.name == "nt":
+        worker = subprocess.run([binary, "--snippet-worker"], input=json.dumps({"language": "sql", "source": "SELECT 42;"}).encode(), capture_output=True, timeout=100)
+        assert worker.returncode == 0 and "42" in json.loads(worker.stdout)["output"], "Windowed worker pipes failed"
     with tempfile.TemporaryDirectory(prefix="memorymap-smoke-") as folder:
         path = Path(folder) / "smoke.xotira"
         # Reproduce the missing build-machine CA file on an end-user system.
         # The release must work with its own trust store, not a runner's OpenSSL.
         env = {**os.environ, "SSL_CERT_FILE": str(Path(folder)/"missing-ca.pem"),
                "SSL_CERT_DIR": str(Path(folder)/"missing-cert-dir")}
-        process = subprocess.Popen([binary, "--vault", str(path), "--no-browser"],
-                                   stdout=subprocess.PIPE, text=True, cwd=folder, env=env)
+        if os.name == "nt":
+            with open(binary, "rb") as pe:
+                pe.seek(0x3C)
+                offset = struct.unpack("<I", pe.read(4))[0]
+                pe.seek(offset + 24 + 68)
+                assert struct.unpack("<H", pe.read(2))[0] == 2, "Windows release must use GUI subsystem"
+        ready = Path(folder) / "ready.txt"
+        process = subprocess.Popen([binary, "--vault", str(path), "--no-browser", "--ready-file", str(ready)],
+                                   stdout=subprocess.DEVNULL, cwd=folder, env=env)
         try:
-            match = re.search(r"(http://127\.0\.0\.1:\d+)/#([A-Za-z0-9_-]+)", process.stdout.readline())
+            match = None
+            deadline = time.monotonic() + 100
+            while time.monotonic() < deadline and process.poll() is None:
+                if ready.exists():
+                    match = re.search(r"(http://127\.0\.0\.1:\d+)/#([A-Za-z0-9_-]+)", ready.read_text())
+                    if match: break
+                time.sleep(0.2)
             assert match, "the program did not print its local address"
             base, token = match.groups()
 

@@ -34,4 +34,9 @@ fi
 if ! "$VENV/bin/python" -c 'import sys, yaml; from cryptography.hazmat.primitives.kdf.argon2 import Argon2id; __import__("PySide6" if sys.platform.startswith("linux") else "webview")' 2>/dev/null; then
     "$VENV/bin/python" -m pip install -r requirements-desktop.txt
 fi
+# Normal desktop startup is independent of this Terminal window.
+if [ "$#" -eq 0 ]; then
+    nohup "$VENV/bin/python" app.py </dev/null >/dev/null 2>&1 &
+    exit 0
+fi
 exec "$VENV/bin/python" app.py "$@"
