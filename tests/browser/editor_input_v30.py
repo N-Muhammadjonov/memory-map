@@ -85,13 +85,13 @@ def main():
                     page.locator("#file-menu > summary").click()
                 language.click()
                 button.click()
-                state = page.evaluate("({doc: document.querySelector('.notion-doc').spellcheck, lang: document.querySelector('.notion-doc').lang, title: document.getElementById('title').spellcheck, stored: localStorage.getItem('memorymap-spell-en')})")
-                if state != {"doc": True, "lang": "en", "title": True, "stored": "1"}:
-                    failures.append(f"{label}: spell check did not turn on: {state}")
+                state = page.evaluate("({doc: document.querySelector('.notion-doc').spellcheck, title: document.getElementById('title').spellcheck, stored: localStorage.getItem('memorymap-spell-en')})")
+                if state != {"doc": False, "title": False, "stored": "1"}:
+                    failures.append(f"{label}: local spell check or native spell-check override failed: {state}")
                 if button.get_attribute("aria-checked") != "true":
                     failures.append(f"{label}: spell switch state")
                 button.click()
-                if page.evaluate("document.querySelector('.notion-doc').spellcheck"):
+                if button.get_attribute("aria-checked") != "false" or page.evaluate("localStorage.getItem('memorymap-spell-en')") != "0":
                     failures.append(f"{label}: spell check did not turn off")
                 if errors:
                     failures.append(f"{label}: errors {errors}")

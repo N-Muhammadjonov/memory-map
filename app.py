@@ -64,6 +64,7 @@ from portable_archive import SNAPSHOT, restore_snapshot
 from academic_export import export_note_docx, export_note_epub, parse_bibtex_to_note
 from snippet_runner import MAX_SOURCE, SnippetError, inspect_snippet, run_snippet, worker as snippet_worker
 from agent_api import brain_stats, build_context_pack, export_brain_json, find_unlinked_mentions, search_brain, semantic_search_brain
+from entity_fields import CHOICES
 
 WEB = Path(__file__).with_name("web")
 STATIC = {
@@ -72,6 +73,8 @@ STATIC = {
     "/assets/memory-map.svg": ("assets/memory-map.svg", "image/svg+xml"),
     "/assets/memory-map-192.png": ("assets/memory-map-192.png", "image/png"),
     "/assets/memory-map-512.png": ("assets/memory-map-512.png", "image/png"),
+    **{f"/assets/covers/{cover}.webp": (f"assets/covers/{cover}.webp", "image/webp")
+       for cover in CHOICES["cover"] if cover},
     "/prefs-boot.js": ("prefs-boot.js", "text/javascript"),
     "/i18n.js": ("i18n.js", "text/javascript"),
     "/home.js": ("home.js", "text/javascript"),
@@ -472,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
                 if asset:
                     name, mime = asset
                     data = (WEB / name).read_bytes()
-                    self.start_response(200, len(data), mime if mime == "image/png" else mime + "; charset=utf-8")
+                    self.start_response(200, len(data), mime if mime.startswith("image/") else mime + "; charset=utf-8")
                     self.wfile.write(data)
                     return
                 if PDF_ASSET.fullmatch(route):
@@ -765,6 +768,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         vault.require_unlocked(touch=route != "/api/spelling" and (route != "/api/reminders" or post))
         if route == "/api/spelling" and post:
+            if body.get("action") == "complete":
+                from spelling import one_letter_correction
+                self.write_json({"correction": one_letter_correction(body.get("word"))})
+                return
+            if body.get("action") == "suggest":
+                from spelling import spelling_suggestions
+                self.write_json({"suggestions": spelling_suggestions(body.get("word"))})
+                return
             from spelling import misspelled_words
             self.write_json({"misspelled": misspelled_words(body.get("words"))})
             return

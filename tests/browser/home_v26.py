@@ -24,7 +24,7 @@ def main():
                 page.on("console", lambda m: errors.append(m.text[:160]) if m.type == "error" else None)
                 page.goto(url)
                 page.locator("#password:enabled").wait_for()
-                if "cannot be recovered" not in page.locator(".gate-warning").inner_text():
+                if "recovery key" not in page.locator(".gate-warning").inner_text().lower():
                     failures.append(f"{label}: password-loss warning missing")
                 page.fill("#password", PASSWORD)
                 page.fill("#confirmation", PASSWORD)
@@ -49,7 +49,10 @@ def main():
                 overflow = page.evaluate("document.documentElement.scrollWidth - innerWidth")
                 if overflow > 1:
                     failures.append(f"{label}: Home overflows by {overflow}px")
-                page.locator("#language-menu summary").click()
+                language = page.locator("#language-menu summary")
+                if not language.is_visible():
+                    page.locator("#file-menu > summary").click()
+                language.click()
                 page.locator("#lang-select").select_option("uz")
                 if "Xayrli" not in page.locator(".home-greeting").inner_text():
                     failures.append(f"{label}: Home did not switch to Uzbek")

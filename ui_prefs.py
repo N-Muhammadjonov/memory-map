@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any
 
 ALLOWED_KEYS = frozenset({
@@ -19,6 +21,7 @@ ALLOWED_KEYS = frozenset({
 MAX_VALUE = 200_000
 MAX_TOTAL = 400_000
 MAX_REQUEST = 2 * MAX_TOTAL
+_write_lock = Lock()
 
 
 def load(path: Path) -> dict[str, str]:
@@ -34,27 +37,31 @@ def load(path: Path) -> dict[str, str]:
 
 def save(path: Path, changes: Any, removals: Any) -> dict[str, str]:
     """Merge validated changes into the stored preferences and return the result."""
-    current = load(path)
     if changes is not None and not isinstance(changes, dict):
         raise ValueError("Invalid preferences.")
     if removals is not None and not (isinstance(removals, list) and all(isinstance(key, str) for key in removals)):
         raise ValueError("Invalid preferences.")
-    for key, value in (changes or {}).items():
-        if key not in ALLOWED_KEYS:
-            continue
-        if not isinstance(value, str) or len(value) > MAX_VALUE:
-            raise ValueError("Invalid preference value.")
-        current[key] = value
-    for key in removals or []:
-        current.pop(key, None)
-    if sum(len(key) + len(value) for key, value in current.items()) > MAX_TOTAL:
-        raise ValueError("Preferences are too large.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(current, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    try:
-        os.chmod(temporary, 0o600)
-    except OSError:
-        pass
-    os.replace(temporary, path)
-    return current
+    with _write_lock:
+        current = load(path)
+        for key, value in (changes or {}).items():
+            if key not in ALLOWED_KEYS:
+                continue
+            if not isinstance(value, str) or len(value) > MAX_VALUE:
+                raise ValueError("Invalid preference value.")
+            current[key] = value
+        for key in removals or []:
+            current.pop(key, None)
+        if sum(len(key) + len(value) for key, value in current.items()) > MAX_TOTAL:
+            raise ValueError("Preferences are too large.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=path.name + ".",
+                                    suffix=".tmp", delete=False) as file:
+                temporary = Path(file.name)
+                json.dump(current, file, ensure_ascii=False, separators=(",", ":"))
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        return current

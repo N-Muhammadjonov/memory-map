@@ -1939,6 +1939,13 @@ export class NotionEditor {
 
     if ((e.metaKey || e.ctrlKey)) {
       const k = e.key.toLowerCase();
+      // Use the same history as the toolbar for note edits, including spelling fixes.
+      if (!this.readOnly && e.target === this.doc && !e.altKey && (k === "z" || (k === "y" && !e.metaKey && !e.shiftKey))) {
+        e.preventDefault();
+        if (e.shiftKey || k === "y") this.redo();
+        else this.undo();
+        return;
+      }
       if (k === "b") { e.preventDefault(); document.execCommand("bold"); this.emit(); return; }
       if (k === "i") { e.preventDefault(); document.execCommand("italic"); this.emit(); return; }
       if (k === "e") { e.preventDefault(); this.toggleInlineWrap("code"); this.emit(); return; }

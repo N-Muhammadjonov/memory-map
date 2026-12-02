@@ -3,7 +3,130 @@ import os
 import re
 from playwright.sync_api import expect, sync_playwright
 from layout_v23 import boot
-from inline_format_v45 import make_note, PASSWORD
+from inline_format_v45 import make_note, select_chars, PASSWORD
+
+
+def spelling_marks(page):
+    return page.evaluate("() => [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString())")
+
+
+def click_spelling_mark(page, word):
+    x, y = page.evaluate("""word => {
+        const range = [...CSS.highlights.get('mm-spelling')].find(range => range.toString() === word);
+        const {left, top, width, height} = range.getBoundingClientRect();
+        return [left + width / 2, top + height / 2];
+    }""", word)
+    page.mouse.click(x, y)
+
+
+def check_spelling_interactions(page):
+    menu = page.locator(".spell-suggestions")
+    paragraph = page.locator(".notion-doc p").first
+    editor = page.locator(".notion-doc")
+    spell_requests = []
+
+    def on_request(request):
+        if request.url.endswith("/api/spelling"):
+            spell_requests.append((request.url, request.post_data_json))
+
+    page.on("request", on_request)
+    make_note(page, "Spelling interactions", "recieve")
+    page.wait_for_timeout(400)
+    assert spelling_marks(page) == []
+    assert not any("recieve" in body.get("words", []) for _, body in spell_requests)
+    expect(menu).to_be_hidden()
+    page.keyboard.press("Space")
+    page.wait_for_function("""() => [...(CSS.highlights.get('mm-spelling') || [])]
+        .map(range => range.toString()).join() === 'recieve'""")
+    expect(menu).to_be_hidden()
+    assert editor.evaluate("el => !el.spellcheck && el.getAttribute('autocorrect') === 'off'")
+    assert page.locator(".spell-overlay").count() == 0
+    assert editor.evaluate("el => getComputedStyle(el, '::highlight(mm-spelling)').textDecorationStyle") == "dotted"
+    original = paragraph.text_content()
+    click_spelling_mark(page, "recieve")
+    expect(menu.get_by_role("button").first).to_have_text("receive")
+    assert paragraph.text_content() == original
+    page.keyboard.press("Escape")
+    expect(menu).to_be_hidden()
+    assert paragraph.text_content() == original
+    click_spelling_mark(page, "recieve")
+    expect(menu).to_be_visible()
+    page.click("#reader-path")
+    expect(menu).to_be_hidden()
+    assert paragraph.text_content() == original
+    click_spelling_mark(page, "recieve")
+    menu.get_by_role("button", name="receive", exact=True).click()
+    expect(paragraph).to_have_text("receive")
+    page.keyboard.press("Control+z")
+    expect(paragraph).to_have_text("recieve")
+    page.keyboard.press("Meta+Shift+z")
+    expect(paragraph).to_have_text("receive")
+
+    make_note(page, "Single letter corrections", "Speling,")
+    suffix = 4
+    select_chars(page, suffix, suffix + 3)
+    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    page.keyboard.press("End")
+    page.wait_for_timeout(250)
+    expect(paragraph).to_have_text("Speling,")
+    page.keyboard.press("Space")
+    expect(paragraph).to_have_text("Spelling,")
+    expect(paragraph.locator("b, strong")).to_have_text("ing")
+    expect(menu).to_be_hidden()
+    expect(page.locator("#note-undo")).to_be_enabled()
+    page.keyboard.press("Control+z")
+    expect(paragraph).to_have_text("Speling,")
+    expect(paragraph.locator("b, strong")).to_have_text("ing")
+    page.keyboard.press("Control+Shift+z")
+    expect(paragraph).to_have_text("Spelling,")
+    page.keyboard.press("End")
+    page.keyboard.type(" librery")
+    page.keyboard.press("Space")
+    page.keyboard.type("today")
+    expect(paragraph).to_have_text("Spelling, library today")
+
+    mixed = "Hello world! Salom, bugun spelingg, please. qzxqzxqz "
+    make_note(page, "Mixed spelling and formatting", mixed)
+    start = mixed.index("spelingg")
+    select_chars(page, start, start + len("spelingg"))
+    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    expect(paragraph.locator("b, strong")).to_have_text("spelingg")
+    page.click("#reader-path")
+    page.wait_for_function("""() => {
+        const words = [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString());
+        return words.includes('spelingg') && words.includes('qzxqzxqz');
+    }""")
+    allowed = {"salom", "bugun", "spelingg", "qzxqzxqz"}
+    marks = spelling_marks(page)
+    assert set(word.lower() for word in marks) <= allowed, (marks, paragraph.inner_html())
+    with page.expect_response(lambda response: response.url.endswith("/api/spelling") and
+                              response.request.post_data_json == {"action": "suggest", "word": "qzxqzxqz"}) as lookup:
+        click_spelling_mark(page, "qzxqzxqz")
+    assert lookup.value.json() == {"suggestions": []}
+    expect(menu).to_be_hidden()
+    click_spelling_mark(page, "spelingg")
+    expect(menu.get_by_role("button").first).to_have_text("spelling")
+    original = paragraph.text_content()
+    menu.get_by_role("button", name="spelling", exact=True).click()
+    assert paragraph.text_content() == original.replace("spelingg", "spelling")
+    expect(paragraph.locator("b, strong")).to_have_text("spelling")
+    page.click("#note-undo")
+    expect(paragraph).to_have_text(mixed.strip())
+    expect(paragraph.locator("b, strong")).to_have_text("spelingg")
+    page.wait_for_function("""() => [...(CSS.highlights.get('mm-spelling') || [])]
+        .some(range => range.toString() === 'spelingg')""")
+    click_spelling_mark(page, "spelingg")
+    expect(menu).to_be_visible()
+    language = page.locator("#language-menu summary")
+    if not language.is_visible():
+        page.locator("#file-menu summary").click()
+    language.click()
+    page.locator("#spell-toggle").click()
+    expect(menu).to_be_hidden()
+    assert spelling_marks(page) == []
+    expect(page.locator("#spell-toggle")).to_have_attribute("aria-checked", "false")
+    assert all(url.startswith("http://127.0.0.1:") for url, _ in spell_requests)
+    page.remove_listener("request", on_request)
 
 
 def main():
@@ -34,11 +157,23 @@ def main():
             expect(page.locator('.notion-doc p').first).to_have_text('The speling needs correction. Please recieve a message.')
             page.click('#cycle-cover')
             expect(page.locator('.cover-choice')).to_have_count(41)
-            page.fill('#cover-search', 'Dreams and reflection')
+            assert page.locator('.cover-choice img').count() == 40
+            page.fill('#cover-search', 'Rainy day')
+            expect(page.locator('#cover-empty')).to_be_visible()
+            page.fill('#cover-search', 'Meeting notes')
+            expect(page.locator('.cover-choice.cov-26')).to_be_visible()
+            page.fill('#cover-search', 'Travel & adventure')
+            expect(page.locator('.cover-choice')).to_have_count(1)
+            page.locator('.cover-choice.cov-4').click()
+            page.wait_for_function("() => document.querySelector('#note-cover-image').naturalWidth > 0")
+            expect(page.locator('#note-cover-image')).to_have_attribute('src', '/assets/covers/cov-4.webp')
+            page.click('#cycle-cover')
+            page.fill('#cover-search', 'Psychology & reflection')
             expect(page.locator('.cover-choice')).to_have_count(1)
             page.locator('.cover-choice.cov-40').click()
             expect(page.locator('#note-cover')).to_have_class('note-cover cov-40')
-            expect(page.locator('#note-cover-symbol')).to_have_text('🌙')
+            expect(page.locator('#note-cover-image')).to_have_attribute('src', '/assets/covers/cov-40.webp')
+            page.wait_for_function("() => document.querySelector('#note-cover-image').naturalWidth > 0")
             page.locator('#attachment-file').set_input_files({'name': 'example.txt', 'mimeType': 'text/plain', 'buffer': b'V51 attachment'})
             expect(page.locator('#inline-file-list .note-file-preview')).to_contain_text('V51 attachment')
             page.locator('.note-file-card .note-file-remove').click()
@@ -86,6 +221,10 @@ def main():
                     expect(page.locator('.library')).to_be_hidden()
                     expect(page.locator('.editor')).to_be_visible()
                     page.click('#toggle-inspector')
+            page.set_viewport_size({'width':1440,'height':900})
+            if not page.locator("#nav-home").is_visible():
+                page.click("#toggle-sidebar")
+            check_spelling_interactions(page)
             browser.close()
             print('PASS V51 spelling, attachments, templates, covers, menus and eight window sizes')
     finally:

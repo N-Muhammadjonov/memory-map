@@ -25,7 +25,7 @@ On Mac, check **Apple menu → About This Mac** to identify your processor. Wind
 
 ## Features
 
-- **Notes and rich-text editing:** formatting, Markdown, code blocks, drawings, and English spelling underlines.
+- **Notes and rich-text editing:** formatting, Markdown, code blocks, drawings, and offline English spelling.
 - **Mind maps and 3D graph:** organize ideas visually and explore connections between notes.
 - **Planning and productivity:** calendars, reminders, roadmaps, databases, Kanban boards, daily notes, and a focus timer.
 - **Learning tools:** flashcards, spaced repetition, and 28 built-in templates.
@@ -33,17 +33,12 @@ On Mac, check **Apple menu → About This Mac** to identify your processor. Wind
 - **Personalization:** 40 themed page covers, page icons, workspace themes, and responsive panels.
 - **Import and export:** bring in Markdown notes and supported Obsidian or Notion exports; create encrypted backups and portable exports.
 
-## What's new in V51
+## What's new in V52
 
-- Sidebar branding, search, and bottom actions stay in place while the middle section scrolls.
-- Responsive toolbars and collapsible side panels adapt to smaller windows.
-- Menus dismiss when clicking outside or pressing Escape.
-- Note tabs keep the title and close button together.
-- Offline English spelling highlights misspelled words without changing the original text.
-- Drag-and-drop previews, direct attachment removal, and restoration from Trash.
-- Searchable galleries with 28 templates and 40 covers.
-
-[Full V51 changelog](CHANGELOG-v51.md)
+- With spelling enabled, Space corrects a clear one-letter English typo. Click a red dotted underline to choose a correction for a more complex or ambiguous typo.
+- Spelling and suggestions run on your device. Use Undo to reverse a correction.
+- All 40 cover themes have illustrated, offline previews. Existing notes keep their chosen themes.
+- Language, theme, and spelling settings save together even when changed in quick succession.
 
 ## Privacy and your account
 

@@ -163,7 +163,6 @@ function syncEditorHistoryButtons() {
 const SPELL_KEY = "memorymap-spell-en";
 const spellSaved = (() => { try { return localStorage.getItem(SPELL_KEY) === "1"; } catch { return false; } })();
 const notionEditor = new NotionEditor($("notion-editor"), $("slash-popover"), $("bubble-bar"), {
-  spellcheck: spellSaved,
   getNotes: () => state.data.nodes,
   openAI: options => void aiPanel.open(options),
   checkCode: (language, source, signal) => request("/snippets/check", {body: {language, source}, signal}),
@@ -1521,7 +1520,9 @@ function syncPageProps() {
   if (cov) {
     cov.className = "note-cover" + (meta.cover ? " " + meta.cover : "");
     cov.hidden = !meta.cover;
-    $("note-cover-symbol").textContent = COVER_THEMES.find(theme => theme.id === meta.cover)?.emoji || "";
+    const image = $("note-cover-image");
+    if (!meta.cover) image.removeAttribute("src");
+    else if (image.getAttribute("src") !== coverImagePath(meta.cover)) image.src = coverImagePath(meta.cover);
   }
   $("note-page-icon").textContent = meta.icon || "";
   $("note-page-icon").hidden = !meta.icon;
@@ -2727,48 +2728,49 @@ for (const field of ["status", "priority", "due", "type"]) {
   });
 }
 const COVER_THEMES = [
-  {id: "", name: "No cover", emoji: ""},
-  {id: "cov-1", name: "Ideas & learning", emoji: "💡"},
-  {id: "cov-2", name: "Nature & wellbeing", emoji: "🌿"},
-  {id: "cov-3", name: "Research & work", emoji: "🔬"},
-  {id: "cov-4", name: "Travel & adventure", emoji: "🏔️"},
-  {id: "cov-5", name: "Creative studio", emoji: "🎨"},
-  {id: "cov-6", name: "Ocean & calm", emoji: "🌊"},
-  {id: "cov-7", name: "Reading & books", emoji: "📚"},
-  {id: "cov-8", name: "Projects & goals", emoji: "🎯"},
-  {id: "cov-9", name: "Technology", emoji: "💻"},
-  {id: "cov-10", name: "Space & discovery", emoji: "🌌"},
-  {id: "cov-11", name: "Music & rhythm", emoji: "🎵"},
-  {id: "cov-12", name: "Health & fitness", emoji: "🏃"},
-  {id: "cov-13", name: "Finance & planning", emoji: "💰"},
-  {id: "cov-14", name: "Languages & culture", emoji: "🌍"},
-  {id: "cov-15", name: "Food & cooking", emoji: "🍳"},
-  {id: "cov-16", name: "Film & stories", emoji: "🎬"},
-  {id: "cov-17", name: "Design & architecture", emoji: "🏛️"},
-  {id: "cov-18", name: "Weather & seasons", emoji: "🍂"},
-  {id: "cov-19", name: "Science & medicine", emoji: "🧬"},
-  {id: "cov-20", name: "Personal journal", emoji: "🌅"},
-  {id: "cov-21", name: "Mountain sunrise", emoji: "🌄"},
-  {id: "cov-22", name: "Forest trail", emoji: "🌲"},
-  {id: "cov-23", name: "Desert dunes", emoji: "🏜️"},
-  {id: "cov-24", name: "Arctic aurora", emoji: "🌠"},
-  {id: "cov-25", name: "City skyline", emoji: "🌃"},
-  {id: "cov-26", name: "Rainy day", emoji: "🌧️"},
-  {id: "cov-27", name: "Cherry blossoms", emoji: "🌸"},
-  {id: "cov-28", name: "Autumn woodland", emoji: "🍁"},
-  {id: "cov-29", name: "Spring garden", emoji: "🌷"},
-  {id: "cov-30", name: "Winter snow", emoji: "❄️"},
-  {id: "cov-31", name: "Coffee & focus", emoji: "☕"},
-  {id: "cov-32", name: "Art and sketchbook", emoji: "🖌️"},
-  {id: "cov-33", name: "Photography", emoji: "📷"},
-  {id: "cov-34", name: "Mathematics", emoji: "📐"},
-  {id: "cov-35", name: "Engineering", emoji: "⚙️"},
-  {id: "cov-36", name: "Career and growth", emoji: "🧭"},
-  {id: "cov-37", name: "Community and people", emoji: "🤝"},
-  {id: "cov-38", name: "Home and organization", emoji: "🏡"},
-  {id: "cov-39", name: "Sports and movement", emoji: "🏆"},
-  {id: "cov-40", name: "Dreams and reflection", emoji: "🌙"},
+  {id: "", name: "No cover"},
+  {id: "cov-1", name: "Ideas & learning"},
+  {id: "cov-2", name: "Nature & ecology"},
+  {id: "cov-3", name: "Research notes"},
+  {id: "cov-4", name: "Travel & adventure"},
+  {id: "cov-5", name: "Creative projects"},
+  {id: "cov-6", name: "Ocean & marine studies"},
+  {id: "cov-7", name: "Reading & books"},
+  {id: "cov-8", name: "Projects & goals"},
+  {id: "cov-9", name: "Technology & coding"},
+  {id: "cov-10", name: "Astronomy & space"},
+  {id: "cov-11", name: "Music practice"},
+  {id: "cov-12", name: "Health & fitness"},
+  {id: "cov-13", name: "Finance & budgeting"},
+  {id: "cov-14", name: "Languages & culture"},
+  {id: "cov-15", name: "Food & recipes"},
+  {id: "cov-16", name: "Film & storytelling"},
+  {id: "cov-17", name: "Design & architecture"},
+  {id: "cov-18", name: "Habits & routines"},
+  {id: "cov-19", name: "Biology & medicine"},
+  {id: "cov-20", name: "Personal journal"},
+  {id: "cov-21", name: "Hiking & outdoor skills"},
+  {id: "cov-22", name: "Wildlife & field notes"},
+  {id: "cov-23", name: "Geography & landscapes"},
+  {id: "cov-24", name: "Business & entrepreneurship"},
+  {id: "cov-25", name: "Cities & urban planning"},
+  {id: "cov-26", name: "Meeting notes"},
+  {id: "cov-27", name: "History & heritage"},
+  {id: "cov-28", name: "Sustainability & environment"},
+  {id: "cov-29", name: "Gardening & plants"},
+  {id: "cov-30", name: "Exams & revision"},
+  {id: "cov-31", name: "Productivity & deep work"},
+  {id: "cov-32", name: "Art & sketching"},
+  {id: "cov-33", name: "Photography"},
+  {id: "cov-34", name: "Mathematics"},
+  {id: "cov-35", name: "Engineering"},
+  {id: "cov-36", name: "Career & professional growth"},
+  {id: "cov-37", name: "Community & volunteering"},
+  {id: "cov-38", name: "Home & organization"},
+  {id: "cov-39", name: "Sports & coaching"},
+  {id: "cov-40", name: "Psychology & reflection"},
 ];
+const coverImagePath = id => `/assets/covers/${id}.webp`;
 const PAGE_ICONS = ["", "📚", "📝", "💡", "🎯", "🧠", "💻", "📊", "🗓️", "🌿", "✈️", "🎨", "🔬", "💼", "⭐", "🏠"];
 $("cycle-cover").addEventListener("click", () => {
   const note = state.note;
@@ -2778,12 +2780,27 @@ $("cycle-cover").addEventListener("click", () => {
   const search = $("cover-search");
   const renderCovers = () => {
     const query = search.value.trim().toLowerCase();
-    $("cover-gallery").replaceChildren(...COVER_THEMES.filter(theme => !query || theme.name.toLowerCase().includes(query)).map(theme => {
-      const card = button(`${theme.emoji} ${theme.name}`.trim(), () => choose({cover: theme.id}));
-      card.className = `cover-choice ${theme.id}`;
+    const themes = COVER_THEMES.filter(theme => !query || theme.name.toLowerCase().includes(query));
+    $("cover-empty").hidden = themes.length > 0;
+    const gallery = $("cover-gallery");
+    gallery.replaceChildren(...themes.map(theme => {
+      const card = button(theme.name, () => choose({cover: theme.id}));
+      card.className = `cover-choice ${theme.id}`.trim();
       card.setAttribute("aria-pressed", String(meta.cover === theme.id));
+      const label = document.createElement("span");
+      label.textContent = theme.name;
+      const preview = document.createElement(theme.id ? "img" : "span");
+      preview.className = "cover-preview";
+      if (theme.id) {
+        preview.alt = "";
+        preview.loading = "lazy";
+        preview.decoding = "async";
+        preview.src = coverImagePath(theme.id);
+      } else preview.setAttribute("aria-hidden", "true");
+      card.replaceChildren(preview, label);
       return card;
     }));
+    gallery.scrollTop = 0;
   };
   search.value = "";
   search.oninput = renderCovers;
@@ -4063,17 +4080,19 @@ for (const [id, feature] of [["nav-calendar", "calendar"], ["nav-roadmaps", "roa
   $(id)?.addEventListener("click", () => track(feature));
 }
 
-// The native WebView may not have an English dictionary. LocalSpelling checks note words
-// through the authenticated loopback API and paints non-destructive ranges.
-const spelling = new LocalSpelling(notionEditor.doc, words => request("/spelling", {body: {words}}), () => state.unlocked && Boolean(state.note) && !state.note.locked && !state.note.trashed && !$("reading-panel").hidden);
+// Keep note spelling on the authenticated loopback API, with one set of marks.
+for (const field of [notionEditor.doc, $("title"), $("body")]) {
+  field.spellcheck = false;
+  field.setAttribute("autocorrect", "off");
+}
+const spelling = new LocalSpelling(notionEditor.doc, {
+  request: (body, signal) => request("/spelling", {body, signal}),
+  active: () => state.unlocked && Boolean(state.note) && !notionEditor.readOnly &&
+    !state.sourceMode && !$("reading-panel").hidden,
+  commit: () => notionEditor.emit(),
+});
 function applySpellcheck(on) {
-  notionEditor.setSpellcheck(false); // Do not double-mark the rich editor using platform dictionaries.
   spelling.setEnabled(on);
-  for (const id of ["title", "body"]) {
-    const field = $(id);
-    field.spellcheck = on;
-    if (on) field.lang = "en"; else field.removeAttribute("lang");
-  }
   $("spell-toggle").setAttribute("aria-checked", String(on));
   try { localStorage.setItem(SPELL_KEY, on ? "1" : "0"); } catch { /* private mode */ }
 }
