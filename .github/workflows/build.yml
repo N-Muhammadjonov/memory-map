@@ -89,14 +89,14 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
           draft: true
-      - name: Publish the verified V51 release
-        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v51' && github.ref == 'refs/heads/main'
+      - name: Publish the verified V52 release
+        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v52' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == "v51")')
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -c --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag)')
           test "$(jq -r '.draft' <<< "$release")" = true
           test "$(jq -r '.target_commitish' <<< "$release")" = "$GITHUB_SHA"
           test "$(jq -r '[.assets[] | select(.state == "uploaded" and .size > 0)] | length' <<< "$release")" = 11

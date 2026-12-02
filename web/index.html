@@ -159,7 +159,7 @@
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
-          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling locally, including in the desktop app">
+          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling and fix clear typos after Space on this device">
             <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
           </div></details>
@@ -324,7 +324,7 @@
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
 
         <div class="note-page">
-          <div id="note-cover" class="note-cover" hidden><span id="note-cover-symbol" aria-hidden="true"></span></div>
+          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt=""></div>
           <div class="note-canvas">
             <div class="page-top-actions">
               <button type="button" id="cycle-cover" class="ghost-btn" aria-haspopup="dialog">Cover &amp; icon</button>
@@ -399,7 +399,9 @@
 
       <dialog id="note-cover-dialog" class="note-cover-dialog" aria-labelledby="cover-dialog-title">
         <header><h2 id="cover-dialog-title">Customize page</h2><button id="close-cover-dialog" type="button" class="icon-btn" aria-label="Close">×</button></header>
-        <p>Cover theme</p><input id="cover-search" type="search" placeholder="Search cover themes…" aria-label="Search cover themes"><div id="cover-gallery" class="cover-gallery"></div>
+        <p>Cover theme</p><input id="cover-search" type="search" placeholder="Search cover themes…" aria-label="Search cover themes">
+        <div id="cover-gallery" class="cover-gallery"></div>
+        <p id="cover-empty" role="status" hidden>No covers match your search.</p>
         <p>Page icon</p><div id="page-icon-gallery" class="page-icon-gallery"></div>
       </dialog>
       <!-- File / PDF / Canvas Viewer -->

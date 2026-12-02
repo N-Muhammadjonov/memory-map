@@ -33,12 +33,14 @@ def main():
             for label, viewport in [("desktop", {"width": 1280, "height": 800}), ("phone-landscape", {"width": 844, "height": 390})]:
                 page, errors = open_workspace(browser, url, viewport)
                 page.locator("#notes").get_by_role("button", name="Mixed image note", exact=True).click()
-                page.wait_for_selector("#share-note")
+                page.wait_for_selector("#reading-panel:not([hidden])")
+                if not page.locator("#share-note").is_visible():
+                    page.locator("#note-more > summary").click()
                 page.locator("#share-note").click()
                 if not page.locator("#share-enabled").is_checked():
                     page.locator("#share-enabled").check()
                     page.locator("#share-save").click()
-                page.wait_for_selector("#host-box", state="attached")
+                page.wait_for_selector("#host-box", state="visible")
                 if page.locator("#host-setup").is_visible():
                     page.fill("#host-url", host_url)
                     page.fill("#host-key", KEY)
@@ -64,7 +66,7 @@ def main():
                 page.once("dialog", lambda d: d.accept())
                 if not page.locator("#remove").is_visible():
                     if not page.locator("#toggle-inspector").is_visible():  # narrow screens keep it in the ··· menu
-                        page.locator("#file-menu summary").click()
+                        page.locator("#file-menu > summary").click()
                     page.locator("#toggle-inspector").click()
                 page.locator("#remove").click()
                 page.wait_for_timeout(2500)

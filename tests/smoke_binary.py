@@ -62,6 +62,9 @@ def main() -> None:
 
             for asset in ["/", "/app.js", "/home.js", "/i18n.js", "/inline-format.js", "/spelling.js", "/templates.js", "/styles.css", "/pdf/pdf.mjs", "/vendor/katex.mjs", "/assets/memory-map.svg", "/assets/memory-map-192.png", "/assets/memory-map-512.png"]:
                 assert request(asset)[0] == 200, asset
+            for index in range(1, 41):
+                status, art = request(f"/assets/covers/cov-{index}.webp")
+                assert status == 200 and art[:4] == b"RIFF" and art[8:12] == b"WEBP", index
             state = json.loads(request("/api/status")[1])
             assert state["unlocked"] is False and state["authenticated"] is False
             # Real live provider settings, with certificate validation intact.
