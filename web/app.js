@@ -59,7 +59,7 @@ const state = {
   data: {nodes: [], files: [], edges: [], hits: []},
   trash: false, tag: null, focused: false, showMapFiles: true,
   graphGroup: "", graphItems: [], graphListLimit: 100,
-  graphTopics: new Map(), graphData: null, graphFocusId: null, manualGraph: false,
+  graphTopics: new Map(), graphData: null, graphFocusId: null, graphGrouping: "topic", manualGraph: false,
   sourceMode: false,
   view: "home", // home | map | db | note | file
   library: "notes", tabs: [], files: [], fileSequence: 0,
@@ -81,18 +81,25 @@ const graph = new NoteGraph(
   id => void run(() => openGraphItem(id)),
   touch,
   (id, position) => void run(() => moveGraphItem(id, position)),
+  zoom => { $("graph-zoom").textContent = Math.round(zoom * 100) + "%"; },
+  inspectGraphItem,
 );
 
-const graphChrome = new ResizeObserver(() => {
+function syncGraphChrome() {
   const canvas = $("graph").getBoundingClientRect();
   if (!canvas.height || $("graph").hidden) return;
-  const meta = $("graph-meta").getBoundingClientRect();
   const controls = $("graph-controls").getBoundingClientRect();
-  graph.setViewportInsets(Math.max(14, meta.bottom - canvas.top + 12),
-    Math.max(14, canvas.bottom - controls.top + 14));
-});
-graphChrome.observe($("graph-meta"));
+  const inspector = $("graph-inspector").getBoundingClientRect();
+  const overlaysCanvas = inspector.height && inspector.left < canvas.right - 1;
+  graph.setViewportInsets(24, Math.max(
+    controls.height ? canvas.bottom - controls.top + 12 : 40,
+    overlaysCanvas ? canvas.bottom - inspector.top + 10 : 0,
+  ));
+}
+const graphChrome = new ResizeObserver(syncGraphChrome);
+graphChrome.observe($("graph-plot"));
 graphChrome.observe($("graph-controls"));
+graphChrome.observe($("graph-inspector"));
 
 $("living-toggle").setAttribute("aria-pressed", String(graph.living));
 
@@ -300,7 +307,15 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("graph-list").replaceChildren();
   $("graph-search").value = "";
   $("search-results-status").textContent = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""));
+  $("graph-group").replaceChildren(new Option("All groups", ""));
+  $("graph-group-chips").replaceChildren();
+  delete $("graph-group-chips").dataset.groups;
+  $("graph-legend").hidden = true;
+  $("graph-item-preview").textContent = $("graph-item-title").textContent = "";
+  $("graph-related").replaceChildren();
+  delete $("graph-related").dataset.links;
+  $("graph-inspector").hidden = true;
+  closeGraphSearch();
   $("search-results").replaceChildren();
   $("vault-query").value = "";
   $("history-diff").replaceChildren();
@@ -632,10 +647,24 @@ function renderGraph() {
   const neighbors = state.focused && validOrigin ? neighborhood(edges, selected, Number($("depth").value)) : null;
   const foundNotes = new Set(visible.map(note => note.id));
   const fileByParents = new Set(edges.filter(([from]) => foundNotes.has(from)).map(([, to]) => to));
+  const notesById = new Map(nodes.map(note => [note.id, note]));
   const stampTopic = item => {
     const topic = state.graphTopics.get(item.id);
-    return {...item, group: topic?.key, topicAnchor: topic?.anchor, topicLabel: topic?.label};
+    const note = item.kind === "file" ? notesById.get(item.noteId) : item;
+    if (state.graphGrouping === "folder") {
+      const parts = (note?.path || "").split("/");
+      const folder = [note?.source, parts.length > 1 ? parts[0] : ""].filter(Boolean).join(" / ");
+      return {...item, group: "folder:" + folder, topicAnchor: Boolean(note?.pinned), groupPath: folder,
+        topicLabel: (parts.length > 1 ? parts[0] : note?.source) || "Workspace"};
+    }
+    if (state.graphGrouping === "type") {
+      const type = item.kind === "file" ? "file" : noteFields(item).type;
+      return {...item, group: "type:" + type, topicAnchor: Boolean(note?.pinned),
+        topicLabel: type === "file" ? "Files" : ENTITY_LABELS[type] || "Notes"};
+    }
+    return {...item, group: topic?.key || "unsorted", topicAnchor: topic?.anchor, topicLabel: topic?.label || "Unsorted"};
   };
+  const allGroups = new Set([...nodes, ...files.map(file => ({...file, kind: "file"}))].map(item => stampTopic(item).group));
   const matchingFiles = files.filter(file =>
     (!searchOn && !state.tag) || (searchOn && hitIds.has(file.id) && !state.tag) || fileByParents.has(file.id)
   ).map(file => stampTopic({id: file.id, noteId: file.noteId, title: file.mapTitle || file.name,
@@ -644,10 +673,10 @@ function renderGraph() {
   $("graph-orphans").setAttribute("aria-pressed", String(Boolean(orphanIds)));
   const candidates = state.trash ? [] : [...visible.map(stampTopic), ...(state.showMapFiles ? matchingFiles : [])]
     .filter(item => (!orphanIds || orphanIds.has(item.id)) && (!neighbors || neighbors.has(item.id)));
-  const groups = new Map(candidates.map(item => [item.group, item.topicLabel]));
+  const groups = new Map(candidates.map(item => [item.group, item.groupPath || item.topicLabel]));
   const orderedGroups = [...groups].sort((a, b) => a[1].localeCompare(b[1], "en"));
   if (!groups.has(state.graphGroup)) state.graphGroup = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""),
+  $("graph-group").replaceChildren(new Option("All groups", ""),
     ...orderedGroups.map(([key, label]) => new Option(label, key)));
   $("graph-group").value = state.graphGroup;
   const shown = candidates.filter(item => !state.graphGroup || item.group === state.graphGroup || item.id === selected);
@@ -658,8 +687,9 @@ function renderGraph() {
     ...state.positions, ...Object.fromEntries([...state.positionWrites].map(([id, write]) => [id, write.position])),
   } : {};
   const hadPath = Boolean(graph.pathNodes);
-  graph.setData(shown, shownEdges, validOrigin ? selected : null,
-    [...new Set([...state.graphTopics.values()].map(topic => topic.key))], positions);
+  graph.setData(shown, shownEdges, validOrigin ? selected : null, [...allGroups], positions);
+  renderGraphGroups(candidates, groups);
+  renderGraphInspector(shownIds, notesById, edges);
   if (hadPath && !graph.pathNodes) $("path-result").textContent = "";
 
   const fileCount = shown.filter(item => item.kind === "file").length;
@@ -672,9 +702,6 @@ function renderGraph() {
   $("focus").disabled = !validOrigin;
   $("focus").setAttribute("aria-pressed", String(state.focused && validOrigin));
   $("depth").hidden = !state.focused || !validOrigin;
-  const scopeName = nodes.find(note => note.id === selected)?.title || files.find(file => file.id === selected)?.name;
-  $("graph-scope-note").textContent = state.focused && validOrigin ? scopeName : "";
-  $("graph-scope-note").hidden = !(state.focused && validOrigin);
   $("map-empty").hidden = shown.length > 0;
   $("map-message").textContent = state.trash
     ? (nodes.length || files.length ? "Choose an item from Trash." : "Trash is empty.")
@@ -686,6 +713,113 @@ function renderGraph() {
   updatePinButton();
   updatePickers();
 }
+
+function renderGraphGroups(candidates, groups) {
+  const legend = $("graph-legend");
+  const chips = $("graph-group-chips");
+  legend.hidden = !groups.size;
+  const counts = new Map();
+  for (const item of candidates) counts.set(item.group, (counts.get(item.group) || 0) + 1);
+  const sorted = [...groups].sort(([a, left], [b, right]) => counts.get(b) - counts.get(a) || left.localeCompare(right));
+  const top = sorted.slice(0, 6);
+  if (state.graphGroup && counts.has(state.graphGroup) && !top.some(([id]) => id === state.graphGroup)) {
+    top[top.length - 1] = [state.graphGroup, groups.get(state.graphGroup)];
+  }
+  const records = top.map(([id, title]) => [id, title, counts.get(id), graph.groupColor(id)]);
+  const key = JSON.stringify([state.graphGroup, records]);
+  if (chips.dataset.groups === key) return;
+  chips.dataset.groups = key;
+  chips.replaceChildren(...records.map(([id, title, count, color]) => {
+    const control = button("", () => {
+      state.graphGroup = state.graphGroup === id ? "" : id;
+      state.graphListLimit = 100;
+      renderGraph();
+      graph.fit();
+      [...chips.children].find(chip => chip.dataset.groupId === id)?.focus({preventScroll: true});
+    }, {pressed: state.graphGroup === id});
+    control.dataset.groupId = id;
+    control.title = title;
+    control.setAttribute("aria-label", `${title} ${count}`);
+    control.style.setProperty("--group-color", color);
+    const label = document.createElement("span");
+    label.textContent = state.graphGrouping === "folder" ? title.split(" / ").at(-1) : title;
+    const quantity = document.createElement("small");
+    quantity.textContent = count;
+    control.append(label, quantity);
+    return control;
+  }));
+}
+
+function renderGraphInspector(shownIds, notes, edges) {
+  const id = state.graphFocusId;
+  const note = shownIds.has(id) && notes.get(id);
+  const file = !note && shownIds.has(id) && state.data.files.find(item => item.id === id);
+  $("graph-inspector").hidden = !(note || file);
+  if (!note && !file) return;
+  const selected = state.graphItems.find(item => item.id === id);
+  const title = note?.title || file.mapTitle || file.name;
+  const type = note ? ENTITY_LABELS[noteFields(note).type] || "Note" : fileLabel(file.name);
+  const preview = note?.locked ? "Unlock this note to read its contents." : note?.preview || file?.noteTitle || "";
+  $("graph-item-kind").textContent = type;
+  $("graph-item-kind").style.setProperty("--group-color", graph.groupColor(selected?.group));
+  $("graph-item-title").textContent = title;
+  $("graph-item-preview").textContent = preview;
+  $("graph-item-preview").hidden = !preview;
+  $("graph-item-open").textContent = note ? "Open note" : "Open file";
+  const connections = new Set();
+  for (const [a, b] of edges) {
+    if (a === id) connections.add(b);
+    if (b === id) connections.add(a);
+  }
+  const names = [...connections].map(id => [id, notes.get(id)?.title]).filter(([, title]) => title);
+  for (const item of state.data.files) {
+    if (connections.has(item.id)) names.push([item.id, item.mapTitle || item.name]);
+  }
+  names.sort((a, b) => a[1].localeCompare(b[1]));
+  $("graph-related-heading").textContent = names.length ? `Connections · ${names.length}` : "Connections";
+  const related = $("graph-related");
+  const linkKey = JSON.stringify([id, names]);
+  if (linkKey === related.dataset.links) return;
+  related.dataset.links = linkKey;
+  related.replaceChildren(...names.slice(0, 16).map(([id, title]) => {
+    const row = document.createElement("li");
+    row.append(button(title, () => inspectGraphItem(id, true), {title}));
+    return row;
+  }));
+  if (!names.length) related.append(emptyItem("No linked items"));
+}
+
+function inspectGraphItem(id, fromSearch = false) {
+  if (!state.unlocked || state.trash) return;
+  if (!id) {
+    if (!state.graphFocusId) return;
+    state.graphFocusId = null;
+    state.focused = false;
+    graph.focusNode("");
+    renderGraph();
+    graph.fit();
+    return;
+  }
+  if (fromSearch) {
+    state.tag = null;
+    $("search").value = "";
+    state.graphGroup = "";
+    state.graphOrphans = false;
+    if (state.data.files.some(file => file.id === id)) state.showMapFiles = true;
+  }
+  state.graphFocusId = id;
+  renderGraph();
+  graph.resize();
+  syncGraphChrome();
+  if ($("graph-mode").value !== "list") graph.focusNode(id);
+}
+$("graph-inspector-close").addEventListener("click", () => {
+  inspectGraphItem(null);
+  ($("graph").hidden ? $("graph-search") : $("graph")).focus({preventScroll: true});
+});
+$("graph-item-open").addEventListener("click", () => {
+  if (state.graphFocusId) void run(() => openGraphItem(state.graphFocusId));
+});
 
 function renderGraphList() {
   const selected = state.graphFocusId || state.note?.id;
@@ -704,7 +838,7 @@ function renderGraphList() {
     const li = document.createElement("li");
     const extra = labels.get(item.id);
     const control = button([item.title, item.topicLabel, extra?.join(", ")].filter(Boolean).join(" · "),
-      () => void run(() => openGraphItem(item.id)));
+      () => inspectGraphItem(item.id));
     const file = state.data.files.find(candidate => candidate.id === item.id);
     li.append(file ? draggableFile(control, file) : makeTrashDraggable(control, {kind: "note", id: item.id}));
     return li;
@@ -722,12 +856,22 @@ $("graph-group").addEventListener("change", event => {
   state.graphGroup = event.target.value;
   state.graphListLimit = 100;
   renderGraph();
+  graph.fit();
+});
+$("graph-grouping").addEventListener("change", event => {
+  state.graphGrouping = event.target.value;
+  state.graphGroup = "";
+  renderGraph();
+  graph.fit();
 });
 $("graph-mode").addEventListener("change", event => {
   const list = event.target.value === "list";
   $("graph").hidden = list;
   $("graph-list-panel").hidden = !list;
-  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "graph-search", "path-btn", "manual-graph", "relayout"]) {
+  $("graph-help").hidden = list;
+  $("graph-help").textContent = event.target.value === "3d" ? "Drag to orbit · Scroll or pinch to zoom" : "Drag to pan · Scroll or pinch to zoom";
+  $("graph").setAttribute("aria-label", event.target.options[event.target.selectedIndex].text + " knowledge graph");
+  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "path-btn", "manual-graph", "relayout", "zoom-in", "zoom-out", "graph-zoom"]) {
     $(id).hidden = list;
   }
   if (!list) {
@@ -1177,7 +1321,7 @@ function setView(view) {
   state.view = view;
   if (VIEW_FEATURES[view]) track(VIEW_FEATURES[view]);
   if (view === "note" && state.note) restoreInlineMindMap(state.note.id);
-  if (["note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
+  if (["map", "note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
     state.sidebar = false;
     $("workspace").classList.add("sidebar-closed");
     $("toggle-sidebar").setAttribute("aria-pressed", "false");
@@ -3178,6 +3322,7 @@ $("relayout").addEventListener("click", () => {
   $("manual-graph").setAttribute("aria-pressed", "false");
   if (!state.focused) state.graphFocusId = null;
   $("graph-search").value = "";
+  closeGraphSearch();
   $("path-result").textContent = "";
   renderGraph();
   graph.relayout();
@@ -3189,6 +3334,8 @@ $("manual-graph").addEventListener("click", () => {
   renderGraph();
 });
 $("fit").addEventListener("click", () => graph.fit());
+$("zoom-in").addEventListener("click", () => graph.zoom(1.25));
+$("zoom-out").addEventListener("click", () => graph.zoom(0.8));
 $("snapshot-btn").addEventListener("click", () => void run(() =>
   saveBlob(dataUrlBlob(graph.exportPNG()), `MemoryMap-Graph-${todayISO()}.png`)
 ));
@@ -3200,33 +3347,73 @@ $("labels").addEventListener("click", () => {
 $("focus").addEventListener("click", () => { state.focused = !state.focused; renderGraph(); graph.fit(); });
 $("depth").addEventListener("change", () => { renderGraph(); graph.fit(); });
 $("map-files").addEventListener("click", () => { state.showMapFiles = !state.showMapFiles; renderGraph(); });
-$("graph-search").addEventListener("keydown", e => {
-  if (e.key !== "Enter") return;
-  e.preventDefault();
-  const query = formatTitle(e.target.value);
-  const candidates = [...state.data.nodes, ...state.data.files];
-  const match = candidates.find(item => formatTitle(item.title || item.mapTitle || item.name) === query) ||
-    candidates.find(item => formatTitle(item.title || item.mapTitle || item.name).includes(query));
-  if (!query || !match) {
-    if (query) status("Node not found.", true);
+function closeGraphSearch() {
+  $("graph-search-results").hidden = true;
+  $("graph-search-results").replaceChildren();
+}
+
+function updateGraphSearch() {
+  const field = $("graph-search");
+  const query = formatTitle(field.value);
+  if (!query || state.trash) { closeGraphSearch(); return; }
+  const queryWords = query.split(/\s+/);
+  const matches = [];
+  for (const item of [...state.data.nodes, ...state.data.files]) {
+    const title = item.title || item.mapTitle || item.name;
+    const normalized = formatTitle(title);
+    const context = formatTitle([title, ...(item.tags || []), ...(item.aliases || []), item.path, item.noteTitle].filter(Boolean).join(" "));
+    const rank = normalized === query ? 0 : normalized.startsWith(query) ? 1 :
+      normalized.includes(query) ? 2 : queryWords.every(word => context.includes(word)) ? 3 : -1;
+    if (rank >= 0) matches.push({id: item.id, title, rank, detail: item.name ? fileLabel(item.name) : state.graphTopics.get(item.id)?.label});
+  }
+  matches.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
+  const results = $("graph-search-results");
+  results.replaceChildren(...matches.slice(0, 8).map(match => {
+    const row = document.createElement("li");
+    const control = button(match.title, () => {
+      closeGraphSearch();
+      field.value = "";
+      inspectGraphItem(match.id, true);
+      const target = $("graph").hidden ? $("graph-item-open") : $("graph");
+      target.focus({preventScroll: true});
+    });
+    if (match.detail) {
+      const label = document.createElement("small");
+      label.textContent = match.detail;
+      control.append(label);
+    }
+    row.append(control);
+    return row;
+  }));
+  if (!matches.length) results.append(emptyItem("No matching notes or files"));
+  results.hidden = false;
+}
+$("graph-search").addEventListener("input", updateGraphSearch);
+$("graph-search").addEventListener("focus", updateGraphSearch);
+$("graph-search-wrap").addEventListener("focusout", event => {
+  if (!$("graph-search-wrap").contains(event.relatedTarget)) closeGraphSearch();
+});
+$("graph-search-wrap").addEventListener("keydown", event => {
+  const field = $("graph-search");
+  const results = $("graph-search-results");
+  const choices = [...results.querySelectorAll("button")];
+  if (event.key === "Escape") {
+    closeGraphSearch();
+    field.focus();
+    closeGraphSearch();
+    event.stopPropagation();
     return;
   }
-  if (state.tag || $("search").value) {
-    state.tag = null;
-    $("search").value = "";
+  if (results.hidden) return;
+  if (event.key === "Enter" && event.target === field && choices.length) {
+    event.preventDefault();
+    choices[0].click();
   }
-  state.graphFocusId = match.id;
-  state.graphGroup = "";
-  if (match.name) state.showMapFiles = true;
-  status("");
-  renderGraph();
-  graph.focusNode(match.id);
-});
-$("graph-search").addEventListener("input", () => {
-  if ($("graph-search").value.trim()) return;
-  state.graphFocusId = null;
-  graph.focusNode("");
-  renderGraph();
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = choices.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
+    (choices[next] || field).focus();
+  }
 });
 $("path-btn").addEventListener("click", () => openPathModal());
 $("path-cancel").addEventListener("click", () => $("path-dialog").close());

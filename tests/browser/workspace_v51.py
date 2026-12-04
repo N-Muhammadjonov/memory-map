@@ -1,6 +1,7 @@
 """Real Chromium regression for V51 responsive note chrome and offline spelling."""
 import os
 import re
+import json
 from io import BytesIO
 from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
@@ -82,6 +83,84 @@ def check_editable_documents(page):
         page.click('#toggle-sidebar')
     page.locator('#notes').get_by_role('button', name='Editable materials', exact=True).click()
     expect(page.locator('.notion-doc .n-file-slot')).to_have_count(2)
+
+
+def check_graph_workspace(page):
+    data = {
+        "IELTS": ["IELTS study plan", "Academic reading", "Speaking practice", "Essay feedback", "Grammar notes", "Vocabulary review", "Mock scores"],
+        "Projects": ["Memory Map roadmap", "Desktop release", "Android layout", "Document editor", "Private vault", "Design QA", "Release checklist"],
+        "Research": ["Knowledge graph", "Local language models", "Visual hierarchy", "Search design", "Graph clustering", "Accessibility", "Research journal"],
+        "Personal": ["Weekly review", "Reading list", "New ideas", "Study routine", "Goals", "Journal", "Travel notes"],
+    }
+    hubs = [titles[0] for titles in data.values()]
+    entries = []
+    for group, titles in data.items():
+        for index, title in enumerate(titles):
+            links = [titles[0], titles[index - 1]] if index else [titles[1], hubs[(hubs.index(title) + 1) % len(hubs)]]
+            text = "A working note with material, decisions, and follow-up tasks. " + " ".join(f"[[{link}]]" for link in links)
+            entries.append((f"{group}/{title}.md", text.encode()))
+    index = json.dumps({"source": "Example workspace", "files": [[name, len(body)] for name, body in entries]}).encode()
+    packet = len(index).to_bytes(4, "big") + index + b"".join(body for _, body in entries)
+    origin = page.evaluate("location.origin")
+    token = page.evaluate("sessionStorage.getItem('xotira-launch')")
+    response = page.request.post(origin + "/api/import/folder", data=packet, headers={
+        "Authorization": "Bearer " + token, "Origin": origin, "Content-Type": "application/octet-stream",
+    })
+    assert response.ok, response.text()
+    page.reload()
+    expect(page.locator('#workspace')).to_be_visible()
+    if not page.locator('#nav-map').is_visible():
+        page.click('#toggle-sidebar')
+    page.click('#nav-map')
+    expect(page.locator('#graph-heading')).to_have_text('Knowledge graph')
+    page.select_option('#graph-grouping', 'folder')
+    for group in data:
+        expect(page.locator('#graph-group option').filter(has_text=f'Example workspace / {group}')).to_have_count(1)
+    legend = page.locator('#graph-group-chips')
+    projects = legend.get_by_role('button', name='Example workspace / Projects 7')
+    projects.click()
+    expect(projects).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('#graph-count')).to_contain_text('7 notes')
+    projects.click()
+    page.fill('#graph-search', 'Memory Map roadmap')
+    expect(page.locator('#graph-search-results button').first).to_contain_text('Memory Map roadmap')
+    page.press('#graph-search', 'ArrowDown')
+    page.keyboard.press('Enter')
+    graph = page.locator('#graph')
+    inspector = page.locator('#graph-inspector')
+    expect(inspector).to_be_visible()
+    expect(page.locator('#graph-item-title')).to_have_text('Memory Map roadmap')
+    expect(page.locator('#graph-item-preview')).to_contain_text('working note')
+    expect(page.locator('#graph-related')).to_contain_text('Desktop release')
+    if screenshot := os.getenv('QA_GRAPH_SCREENSHOT'):
+        page.wait_for_timeout(520)
+        page.screenshot(path=screenshot, animations='disabled')
+    page.click('#focus')
+    expect(inspector.locator('#focus')).to_have_attribute('aria-pressed', 'true')
+    first_count = int(page.locator('#graph-count').text_content().split()[0])
+    page.select_option('#depth', '2')
+    assert int(page.locator('#graph-count').text_content().split()[0]) > first_count
+    page.click('#focus')
+    page.select_option('#graph-mode', '2d')
+    expect(graph).to_have_attribute('aria-label', '2D view knowledge graph')
+    page.click('#zoom-in')
+    expect(page.locator('#graph-zoom')).to_have_text('125%')
+    page.click('#fit')
+    expect(page.locator('#graph-zoom')).to_have_text('100%')
+    page.select_option('#graph-mode', 'list')
+    expect(graph).to_be_hidden()
+    expect(page.locator('#graph-list-panel')).to_be_visible()
+    page.locator('#graph-list-panel').get_by_role('button', name=re.compile('Desktop release')).click()
+    expect(page.locator('#graph-item-title')).to_have_text('Desktop release')
+    page.select_option('#graph-mode', '3d')
+    for width, height in [(390, 844), (360, 450), (768, 550)]:
+        page.set_viewport_size({'width': width, 'height': height})
+        expect(inspector).to_be_visible()
+        expect(page.locator('#graph-item-open')).to_be_visible()
+        assert page.evaluate('document.documentElement.scrollWidth') <= width + 1
+        assert graph.evaluate('canvas => canvas.clientHeight') >= 100
+    page.click('#graph-item-open')
+    expect(page.locator('#title')).to_have_value('Desktop release')
 
 
 def check_spelling_interactions(page):
@@ -339,8 +418,9 @@ def main():
                 page.click("#toggle-sidebar")
             check_spelling_interactions(page)
             check_editable_documents(page)
+            check_graph_workspace(page)
             browser.close()
-            print('PASS spelling, attachments, DOCX/PDF editing, covers, menus and eight window sizes')
+            print('PASS spelling, attachments, DOCX/PDF editing, covers, and the responsive graph workspace')
     finally:
         server.terminate()
         server.wait(timeout=10)

@@ -195,56 +195,93 @@
 
       <!-- Knowledge graph -->
       <section class="home" id="home-panel" aria-label="Home"></section>
-      <section class="map" id="map-panel" aria-label="Knowledge graph">
-        <canvas id="graph" tabindex="0" aria-label="3D knowledge graph"></canvas>
-        <div class="map-meta" id="graph-meta">
-          <span id="graph-count" aria-live="polite"></span>
-          <label class="sr-only" for="graph-group">Graph topic</label>
-          <select id="graph-group"><option value="">All topics</option></select>
-          <label class="sr-only" for="graph-mode">Graph view</label>
-          <select id="graph-mode">
-            <option value="3d">3D</option><option value="2d">2D</option>
-            <option value="layered">Layers</option><option value="list">List</option>
-          </select>
-        </div>
-
-        <section id="graph-list-panel" aria-label="Graph nodes" hidden>
-          <ul id="graph-list" class="compact-list"></ul>
-          <button id="graph-list-more" type="button">Show more</button>
-        </section>
-
-        <div class="map-empty" id="map-empty" hidden>
-          <p id="map-message">Add a note or import a folder.</p>
-          <div class="empty-btns">
-            <button id="map-import" type="button" class="primary">Choose folder</button>
-            <button id="examples" type="button">Add sample notes</button>
+      <section class="map" id="map-panel" aria-labelledby="graph-heading">
+        <header class="graph-header">
+          <div class="graph-title" id="graph-meta">
+            <h2 id="graph-heading">Knowledge graph</h2>
+            <span id="graph-count" aria-live="polite"></span>
           </div>
-        </div>
-
-        <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
-          <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body" title="Show or hide graph controls">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5M6.5 3.5L2 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <div class="map-pill-body" id="graph-controls-body" hidden>
-            <input id="graph-search" type="search" class="graph-search-input" placeholder="Find node…" aria-label="Find a node">
-            <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
-            <button type="button" id="focus" aria-pressed="false" title="Select a note or search for a node and press Enter">Link depth</button>
-            <select id="depth" aria-label="Distance from the selected note" hidden>
-              <option value="1">Direct links</option>
-              <option value="2">Up to 2 links away</option>
-              <option value="3">Up to 3 links away</option>
+          <div class="graph-search-wrap" id="graph-search-wrap">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+            <input id="graph-search" type="search" placeholder="Find a note or file" aria-label="Find a node" aria-controls="graph-search-results" autocomplete="off">
+            <ul class="graph-search-results" id="graph-search-results" aria-label="Search results" hidden></ul>
+          </div>
+          <div class="graph-view-controls">
+            <label class="sr-only" for="graph-grouping">Group graph by</label>
+            <select id="graph-grouping">
+              <option value="topic">By topic</option><option value="folder">By folder</option><option value="type">By note type</option>
             </select>
-            <span id="graph-scope-note" hidden></span>
-            <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
-            <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
-            <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
-            <button type="button" id="living-toggle" aria-pressed="false" title="Animate the graph">Motion</button>
-            <button type="button" id="path-btn" title="Find a path between notes">Path</button>
-            <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
-            <button type="button" id="relayout" title="Arrange nodes by topic">Auto arrange</button>
-            <button type="button" id="fit" title="Fit graph to screen">Fit</button>
-            <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+            <label class="sr-only" for="graph-mode">Graph view</label>
+            <select id="graph-mode">
+              <option value="3d">3D view</option><option value="2d">2D view</option>
+              <option value="layered">Layers</option><option value="list">List</option>
+            </select>
           </div>
+        </header>
+        <div class="graph-legend" id="graph-legend" aria-label="Graph groups" hidden>
+          <label class="sr-only" for="graph-group">Graph group</label>
+          <select id="graph-group"><option value="">All groups</option></select>
+          <div id="graph-group-chips" class="graph-group-chips"></div>
+        </div>
+
+        <div class="graph-workspace">
+          <div class="graph-plot" id="graph-plot">
+            <canvas id="graph" tabindex="0" aria-label="3D knowledge graph" aria-describedby="graph-help"></canvas>
+            <section id="graph-list-panel" aria-label="Graph nodes" hidden>
+              <ul id="graph-list" class="compact-list"></ul>
+              <button id="graph-list-more" type="button">Show more</button>
+            </section>
+            <div class="map-empty" id="map-empty" hidden>
+              <p id="map-message">Add a note or import a folder.</p>
+              <div class="empty-btns">
+                <button id="map-import" type="button" class="primary">Choose folder</button>
+                <button id="examples" type="button">Add sample notes</button>
+              </div>
+            </div>
+
+            <p id="graph-help" class="graph-help">Drag to orbit · Scroll to zoom</p>
+            <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
+              <div class="graph-dock">
+                <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+                <span id="graph-zoom" aria-label="Zoom">100%</span>
+                <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+                <button type="button" id="fit" title="Fit graph to screen">Fit</button>
+                <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body">Options</button>
+              </div>
+              <div class="map-pill-body" id="graph-controls-body" hidden>
+                <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
+                <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
+                <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
+                <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
+                <button type="button" id="living-toggle" aria-pressed="false" title="Animate the graph">Motion</button>
+                <button type="button" id="path-btn" title="Find a path between notes">Path</button>
+                <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
+                <button type="button" id="relayout" title="Reset positions and camera">Auto arrange</button>
+                <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="graph-inspector" id="graph-inspector" aria-labelledby="graph-item-title" hidden>
+            <div class="graph-inspector-top">
+              <span class="graph-item-kind" id="graph-item-kind"></span>
+              <button type="button" class="icon-btn" id="graph-inspector-close" aria-label="Close graph details">×</button>
+            </div>
+            <h3 id="graph-item-title"></h3>
+            <p id="graph-item-preview" class="graph-item-preview" hidden></p>
+            <div class="graph-item-actions">
+              <button type="button" class="primary" id="graph-item-open">Open note</button>
+              <button type="button" id="focus" aria-pressed="false">Isolate</button>
+              <label class="sr-only" for="depth">Distance from the selected note</label>
+              <select id="depth" hidden>
+                <option value="1">1 hop</option><option value="2">2 hops</option><option value="3">3 hops</option>
+              </select>
+            </div>
+            <section class="graph-item-related" aria-labelledby="graph-related-heading">
+              <h4 id="graph-related-heading">Connections</h4>
+              <ul id="graph-related"></ul>
+            </section>
+          </aside>
         </div>
       </section>
 

@@ -48,7 +48,7 @@ function getThemeColors() {
   const theme = document.documentElement.dataset.theme || "dark";
   if (theme === "light") {
     return {
-      bg: "#f5f3ee",
+      bg: "#f1f3fa", field: "#fbfcff", grid: "#40508028",
       edgeIntra: "rgba(30, 41, 59, 0.28)",
       edgeCross: "rgba(30, 41, 59, 0.19)",
       pointColors: PAPER_NODE_COLORS,
@@ -63,7 +63,7 @@ function getThemeColors() {
   }
   if (theme === "slate") {
     return {
-      bg: "#0e1520",
+      bg: "#0e1520", field: "#182638", grid: "#9eb7de26",
       edgeIntra: "rgba(148, 179, 214, 0.22)",
       edgeCross: "rgba(148, 179, 214, 0.14)",
       labelPrimary: "#f1f5f9",
@@ -73,7 +73,7 @@ function getThemeColors() {
     };
   }
   return {
-    bg: "#090b10",
+    bg: "#0d1020", field: "#171e37", grid: "#a9bffd27",
     edgeIntra: "rgba(148, 163, 184, 0.20)",
     edgeCross: "rgba(148, 163, 184, 0.13)",
     labelPrimary: "#f4f4f5",
@@ -259,12 +259,13 @@ function graphSample(nodes, edges, required, pathEdges) {
 }
 
 export class NoteGraph {
-  constructor(canvas, onOpen, onActivity, onMove, onZoom = () => {}) {
+  constructor(canvas, onOpen, onActivity, onMove, onZoom = () => {}, onInspect = null) {
     this.canvas = canvas;
     this.onOpen = onOpen;
     this.onActivity = onActivity;
     this.onMove = onMove;
     this.onZoom = onZoom;
+    this.onInspect = onInspect;
     this.context = canvas.getContext("2d", {alpha: false});
 
     this.points = [];
@@ -316,7 +317,8 @@ export class NoteGraph {
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("dblclick", e => {
       const hit = this.hit(e);
-      if (!hit) this.fit();
+      if (hit && this.onInspect) this.onOpen(hit.id);
+      else if (!hit) this.fit();
     });
     canvas.addEventListener("pointerleave", () => this.pointAt(null));
     canvas.addEventListener("wheel", e => {
@@ -356,6 +358,12 @@ export class NoteGraph {
     if (top === this.viewportInsets?.top && bottom === this.viewportInsets?.bottom) return;
     this.viewportInsets = {top, bottom};
     if (this.autoFit) this.fit();
+  }
+
+  groupColor(group) {
+    const color = this.colors?.get(group)?.hub;
+    const palette = getThemeColors();
+    return palette.pointColors?.get(color) || color || palette.fileColor;
   }
 
   setData(nodes, edges, selection, allGroups = [], positions = {}) {
@@ -417,6 +425,7 @@ export class NoteGraph {
     });
     const centers = placeClusters(groups, byGroup, assignments, orderedEdges);
     const colors = clusterColors([...new Set([...paletteGroups, ...groups])].sort());
+    this.colors = colors;
     const points = [];
     for (const group of groups) {
       const [cx, cy, cz, radius] = centers.get(group);
@@ -436,9 +445,10 @@ export class NoteGraph {
         const isHub = Boolean(hub && note.id === hub.id && !neutral);
         const distance = isHub ? 0 : Math.max(0.46, radius * Math.sqrt((index + 0.5) / sorted.length));
         const angle = offset + index * GOLDEN_ANGLE;
-        const depth = Math.sin(offset + index * Math.PI * (Math.sqrt(2) - 1));
+        // Spread neighboring positions around the hub at independent depths so a quarter turn reveals the full cluster.
+        const depth = isHub ? 0 : 2 * ((seed("node-depth:" + note.id) + 0.5) / 4294967296) - 1;
         const home = [cx + Math.cos(angle) * distance, cy + Math.sin(angle) * distance,
-          cz + (isHub ? 0 : depth * radius * 0.83)];
+          cz + depth * Math.min(radius * 0.9, 0.45 + distance * 0.8)];
         const pinned = positions[note.id];
         points.push({
           ...note, group, isHub, home, position: [...(pinned || home)], pinned: Boolean(pinned),
@@ -559,10 +569,21 @@ export class NoteGraph {
     const target = this.points.find(p => p.id === match.id);
     if (!target) return null;
     const [px, py] = this.project(target);
-    const targetScale = Math.max(this.scale, this.fitScale * 2.1);
+    const [top, bottom] = this.viewportPadding();
+    const neighbors = this.neighbors.get(target.id);
+    let spanX = 1, spanY = 1;
+    for (const point of this.points) {
+      if (!neighbors?.has(point.id)) continue;
+      const [x, y] = this.project(point);
+      spanX = Math.max(spanX, Math.abs(x - px));
+      spanY = Math.max(spanY, Math.abs(y - py));
+    }
+    const width = Math.max(20, this.width / 2 - Math.min(74, this.width * .13));
+    const height = Math.max(20, (this.height - top - bottom) / 2 - 24);
+    const targetScale = Math.max(this.fitScale * .62, Math.min(this.fitScale * 2.1, width / spanX, height / spanY));
     this.flyAnim = {
       startPan: [...this.pan],
-      endPan: [-px * targetScale, -py * targetScale],
+      endPan: [-px * targetScale, (top - bottom) / 2 - py * targetScale],
       startScale: this.scale,
       endScale: targetScale,
       startTime: performance.now(),
@@ -773,14 +794,32 @@ export class NoteGraph {
     return [h * base * perspective, v * base * perspective, depth, perspective];
   }
 
+  drawField(palette) {
+    const {context: ctx, width, height} = this;
+    const key = `${palette.bg}:${width}:${height}`;
+    if (this.field?.key !== key) {
+      const wash = ctx.createRadialGradient(width * .47, height * .42, 0, width * .47, height * .42, Math.hypot(width, height) * .69);
+      wash.addColorStop(0, palette.field);
+      wash.addColorStop(1, palette.bg);
+      const dots = new Path2D();
+      for (let x = 16; x < width; x += 24) {
+        for (let y = 16; y < height; y += 24) dots.rect(x, y, 1, 1);
+      }
+      this.field = {key, wash, dots};
+    }
+    ctx.fillStyle = this.field.wash;
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = palette.grid;
+    ctx.fill(this.field.dots);
+  }
+
   draw() {
     const {context: ctx, width, height, ratio} = this;
     if (width <= 0 || height <= 0) return;
 
     const palette = getThemeColors();
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.fillStyle = palette.bg;
-    ctx.fillRect(0, 0, width, height);
+    this.drawField(palette);
 
     const centerX = width / 2;
     const centerY = height / 2;
@@ -790,9 +829,9 @@ export class NoteGraph {
     const lookup = new Map();
     this.projected = this.points.map(point => {
       const [x, y, depth, perspective] = this.project(point);
-      const baseR = point.kind === "file" ? 2.65 : point.isHub
-        ? Math.min(8.3, 5.1 + Math.sqrt(point.degree) * 0.49)
-        : Math.min(4.1, (point.shell === 0 ? 3.15 : 2.8) + Math.sqrt(point.degree) * 0.16);
+      const baseR = point.kind === "file" ? 3.1 : point.isHub
+        ? Math.min(11, 7.4 + Math.sqrt(point.degree) * .7)
+        : Math.min(6, (point.shell === 0 ? 4.1 : 3.6) + Math.sqrt(point.degree) * .25);
       const radius = Math.max(2, baseR * Math.min(1.25, perspective) * growth);
       const proj = {
         ...point,
@@ -807,13 +846,16 @@ export class NoteGraph {
       return proj;
     }).sort((a, b) => a.depth - b.depth);
 
-    const highlighted = this.hover?.id ?? this.focusedNode ?? this.selected ?? null;
+    const highlighted = this.focusedNode ?? this.hover?.id ?? this.selected ?? null;
     const isHoverActive = Boolean(this.hover?.id || this.focusedNode);
     const neighbors = new Set(highlighted ? [highlighted] : []);
     if (highlighted && this.neighbors.has(highlighted)) {
       for (const n of this.neighbors.get(highlighted)) neighbors.add(n);
     }
 
+    if (!isHoverActive && !this.pathNodes && this.mode === "3d") {
+      this.drawTopicAuras(palette);
+    }
     ctx.lineCap = "round";
     for (const link of this.links) {
       const [a, b] = link;
@@ -837,7 +879,10 @@ export class NoteGraph {
       }
       ctx.beginPath();
       ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
+      if (activeEdge && this.mode === "3d") {
+        const dx = to.x - from.x, dy = to.y - from.y;
+        ctx.quadraticCurveTo((from.x + to.x) / 2 - dy * .12, (from.y + to.y) / 2 + dx * .12, to.x, to.y);
+      } else ctx.lineTo(to.x, to.y);
       ctx.stroke();
     }
 
@@ -854,7 +899,13 @@ export class NoteGraph {
       const r = isFocus ? point.radius * 1.25 : point.radius;
       ctx.fillStyle = point.drawColor;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, r, 0, TAU);
+      if (point.kind === "file") {
+        ctx.moveTo(point.x, point.y - r);
+        ctx.lineTo(point.x + r, point.y);
+        ctx.lineTo(point.x, point.y + r);
+        ctx.lineTo(point.x - r, point.y);
+        ctx.closePath();
+      } else ctx.arc(point.x, point.y, r, 0, TAU);
       ctx.fill();
 
       if (point.isHub && !dimmed) {
@@ -880,21 +931,36 @@ export class NoteGraph {
     ctx.globalAlpha = 1;
   }
 
+  drawTopicAuras(palette) {
+    const ctx = this.context;
+    const hubs = this.projected.filter(point => point.isHub).sort((a, b) => b.degree - a.degree).slice(0, 10);
+    for (const hub of hubs) {
+      const radius = 24 + hub.radius * 5.4;
+      const circle = ctx.createRadialGradient(hub.x, hub.y, 1, hub.x, hub.y, radius);
+      circle.addColorStop(0, hub.drawColor);
+      circle.addColorStop(1, "transparent");
+      ctx.globalAlpha = palette.pointColors ? .09 : .16;
+      ctx.fillStyle = circle;
+      ctx.fillRect(hub.x - radius, hub.y - radius, radius * 2, radius * 2);
+    }
+    ctx.globalAlpha = 1;
+  }
+
   drawLabels(highlighted, neighbors, palette) {
     const {context: ctx, width, height} = this;
     this.labelHits = [];
     if (!this.projected.length) return;
 
-    const zoomedIn = this.scale >= this.fitScale * 1.65;
+    const zoomedIn = this.scale >= this.fitScale * 1.42;
     let candidates = [];
 
     if (highlighted) {
       const focusNode = this.projected.find(p => p.id === highlighted);
       if (focusNode) candidates.push({point: focusNode, primary: true});
-      if (this.showLabels || zoomedIn) {
-        for (const p of this.projected) {
-          if (p.id !== highlighted && neighbors.has(p.id)) candidates.push({point: p, primary: false});
-        }
+      if (this.focusedNode || this.showLabels || zoomedIn) {
+        const related = this.projected.filter(point => point.id !== highlighted && neighbors.has(point.id))
+          .sort((a, b) => Number(b.isHub) - Number(a.isHub) || b.degree - a.degree);
+        for (const point of related.slice(0, this.showLabels ? 60 : 16)) candidates.push({point, primary: false});
       }
     } else if (this.pathNodes) {
       for (const p of this.projected) {
@@ -926,14 +992,18 @@ export class NoteGraph {
       const y = point.y - point.radius - (point.isHub ? 8 : 6);
       const box = {left: x - tw / 2 - 8, right: x + tw / 2 + 8, top: y - fontSize - 5, bottom: y + 3};
 
-      if (!primary && (box.left < 6 || box.right > width - 6 || box.top < 12 || box.bottom > height - 48 ||
-          occupied.some(o => overlaps(box, o)))) {
+      if (box.left < 6 || box.right > width - 6 || box.top < 6 || box.bottom > height - 52 ||
+          occupied.some(o => overlaps(box, o))) {
         continue;
       }
       occupied.push(box);
       this.labelHits.push({point, ...box});
 
       ctx.globalAlpha = primary || point.isHub ? 0.96 : 0.82;
+      if (point.isHub || primary) {
+        ctx.fillStyle = palette.bg;
+        ctx.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      }
       ctx.fillStyle = primary || point.isHub ? palette.labelPrimary : palette.labelSecondary;
       ctx.fillText(text, x, y);
     }
@@ -1039,10 +1109,12 @@ export class NoteGraph {
     this.canvas.classList.toggle("is-dragging", false);
     const point = activate ? this.hit(event) : null;
     if (point && this.gesture && !this.gesture.moved && point.id === this.gesture.node?.id) {
-      this.onOpen(point.id);
+      if (this.onInspect) this.onInspect(point.id);
+      else this.onOpen(point.id);
     } else if (activate && !point && this.gesture && !this.gesture.moved) {
       this.focusedNode = null;
       this.clearPath();
+      this.onInspect?.(null);
     }
     if (activate) this.commitMove();
     else this.cancelMove();
@@ -1078,10 +1150,16 @@ export class NoteGraph {
   }
 
   keyDown(event) {
+    if (event.key === "Enter" && (this.focusedNode || this.selected)) {
+      event.preventDefault();
+      this.onOpen(this.focusedNode || this.selected);
+      return;
+    }
     if (event.key === "Escape") {
       this.focusedNode = null;
       this.flyAnim = null;
       this.clearPath();
+      this.onInspect?.(null);
       return;
     }
     if (["+", "=", "-", "_"].includes(event.key)) {
@@ -1117,6 +1195,11 @@ export class NoteGraph {
     this.onActivity();
   }
 
+  viewportPadding() {
+    return [Math.min(this.viewportInsets?.top ?? 30, this.height * .24),
+      Math.min(this.viewportInsets?.bottom ?? 92, this.height * .74)];
+  }
+
   fit() {
     this.autoFit = true;
     this.flyAnim = null;
@@ -1132,8 +1215,7 @@ export class NoteGraph {
         maxY = Math.max(maxY, y);
       }
       const horizontalInset = Math.min(72, this.width * 0.12);
-      const top = Math.min(this.viewportInsets?.top ?? 30, this.height * 0.24);
-      const bottom = Math.min(this.viewportInsets?.bottom ?? 92, this.height * 0.52);
+      const [top, bottom] = this.viewportPadding();
       if (this.points.length > 1) {
         this.scale = Math.min(2.2,
           (this.width - horizontalInset) / Math.max(maxX - minX, 1),
