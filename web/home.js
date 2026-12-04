@@ -36,9 +36,9 @@ export function renderHome(panel, {nodes, edges, t, openNote, click, backupDone,
   const model = homeModel(nodes, edges, now.getTime());
   const page = el("div", "home-page");
   const head = el("header", "home-head");
-  head.append(el("h2", "home-greeting", t(greetingKey(now.getHours()))),
-    el("p", "home-date", now.toLocaleDateString(document.documentElement.lang || undefined,
-      {weekday: "long", day: "numeric", month: "long"})));
+  head.append(el("p", "home-date", now.toLocaleDateString(document.documentElement.lang || undefined,
+    {weekday: "long", day: "numeric", month: "long"})),
+  el("h2", "home-greeting", t(greetingKey(now.getHours()))));
   page.append(head);
 
   if (updateInfo?.available && updateInfo.latest) {
@@ -112,31 +112,49 @@ export function renderHome(panel, {nodes, edges, t, openNote, click, backupDone,
     page.append(card);
   }
 
-  const noteList = (items, extra) => {
+  const noteList = (items, deadlines = false, showDetails = false) => {
     const list = el("ul", "home-list");
     for (const item of items) {
-      const note = extra ? item.note : item;
+      const note = deadlines ? item.note : item;
       const row = el("li");
       const open = el("button", "home-note-row");
       open.type = "button";
-      open.append(el("span", "home-note-title", note.title));
-      if (extra) open.append(el("span", item.overdue ? "home-badge is-overdue" : "home-badge",
+      const heading = el("span", "home-note-title", note.title);
+      const copy = el("span", "home-note-copy");
+      copy.append(heading);
+      if (showDetails) {
+        const context = [note.path?.split("/").slice(0, -1).join(" / "), note.tags?.[0]].filter(Boolean).join(" · ");
+        if (context || note.preview) copy.append(el("span", "home-note-context", context || note.preview));
+      }
+      open.setAttribute("aria-label", note.title);
+      open.append(copy);
+      if (deadlines) open.append(el("span", item.overdue ? "home-badge is-overdue" : "home-badge",
         item.overdue ? `${item.due} · ${t("home-overdue")}` : item.due));
+      else {
+        const arrow = el("span", "home-row-arrow", "›");
+        arrow.setAttribute("aria-hidden", "true");
+        open.append(arrow);
+      }
       open.addEventListener("click", () => openNote(note.id));
       row.append(open);
       list.append(row);
     }
     return list;
   };
-  const section = (title, body) => {
+  const sections = el("div", "home-sections");
+  const recent = el("div", "home-column");
+  const personal = el("div", "home-column");
+  const section = (column, title, body) => {
     const block = el("section", "home-card");
     block.append(el("h3", "", title), body);
-    page.append(block);
+    column.append(block);
   };
-  if (model.due.length) section(t("home-due"), noteList(model.due, true));
-  if (model.pinned.length) section(t("favorites"), noteList(model.pinned));
-  if (model.recent.length) section(t("home-recent"), noteList(model.recent));
-  else if (dismissed || done.every(Boolean)) section(t("home-start"), el("p", "home-note", t("home-empty")));
+  if (model.recent.length) section(recent, t("home-recent"), noteList(model.recent, false, true));
+  else if (dismissed || done.every(Boolean)) section(recent, t("home-start"), el("p", "home-note", t("home-empty")));
+  if (model.pinned.length) section(personal, t("favorites"), noteList(model.pinned));
+  if (model.due.length) section(personal, t("home-due"), noteList(model.due, true));
+  for (const column of [recent, personal]) if (column.childElementCount) sections.append(column);
+  if (sections.childElementCount) page.append(sections);
 
   const foot = el("p", "home-foot");
   const graphLink = el("button", "home-link", t("home-open-graph"));

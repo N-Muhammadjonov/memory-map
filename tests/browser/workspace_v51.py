@@ -79,7 +79,7 @@ def check_editable_documents(page):
     page.click('#viewer-close')
     page.reload()
     expect(page.locator('#workspace')).to_be_visible()
-    if not page.locator('#notes').is_visible():
+    if page.locator('#workspace').evaluate("element => element.classList.contains('sidebar-closed')"):
         page.click('#toggle-sidebar')
     page.locator('#notes').get_by_role('button', name='Editable materials', exact=True).click()
     expect(page.locator('.notion-doc .n-file-slot')).to_have_count(2)

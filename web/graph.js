@@ -48,7 +48,7 @@ function getThemeColors() {
   const theme = document.documentElement.dataset.theme || "dark";
   if (theme === "light") {
     return {
-      bg: "#f1f3fa", field: "#fbfcff", grid: "#40508028",
+      bg: "#f1f0e8", field: "#fbfaf5", grid: "#495c4a25",
       edgeIntra: "rgba(30, 41, 59, 0.28)",
       edgeCross: "rgba(30, 41, 59, 0.19)",
       pointColors: PAPER_NODE_COLORS,
@@ -73,13 +73,13 @@ function getThemeColors() {
     };
   }
   return {
-    bg: "#0d1020", field: "#171e37", grid: "#a9bffd27",
-    edgeIntra: "rgba(148, 163, 184, 0.20)",
-    edgeCross: "rgba(148, 163, 184, 0.13)",
-    labelPrimary: "#f4f4f5",
-    labelSecondary: "#9ca3af",
-    focusRing: "#ffffff",
-    fileColor: "#98a4b8",
+    bg: "#10181c", field: "#1b292e", grid: "#a8d9cd26",
+    edgeIntra: "rgba(178, 203, 203, 0.23)",
+    edgeCross: "rgba(178, 203, 203, 0.14)",
+    labelPrimary: "#eef4f2",
+    labelSecondary: "#a0b2b4",
+    focusRing: "#c5f2e4",
+    fileColor: "#a6bdc1",
   };
 }
 

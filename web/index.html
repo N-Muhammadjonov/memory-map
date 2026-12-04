@@ -102,7 +102,10 @@
         <div class="side-filter-row">
           <input id="search" type="search" maxlength="200" placeholder="Filter…" aria-label="Filter notes">
         </div>
-        <div id="filters" class="filters" aria-label="Tags"></div>
+        <details id="tag-filters" class="tag-filters" hidden>
+          <summary id="tag-filter-label">Tags</summary>
+          <div id="filters" class="filters" aria-label="Tags"></div>
+        </details>
 
         <div id="pinned-section" class="pinned-section" hidden>
           <div class="side-label" data-i18n="favorites">Favorites</div>

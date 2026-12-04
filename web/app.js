@@ -287,6 +287,8 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("notes").replaceChildren();
   $("pinned-notes").replaceChildren();
   $("pinned-section").hidden = true;
+  $("tag-filters").open = false;
+  $("tag-filters").hidden = true;
   $("filters").replaceChildren();
   $("graph-count").textContent = "";
   $("mind-items").replaceChildren();
@@ -586,6 +588,10 @@ function renderGraph() {
   const searchOn = Boolean($("search").value.trim());
   const allTags = [...new Set(nodes.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b));
   if (state.tag && !allTags.includes(state.tag)) state.tag = null;
+  $("tag-filters").hidden = !allTags.length;
+  const tagLabel = t("prop-tags-lbl");
+  $("tag-filter-label").textContent = state.tag ? `${tagLabel} · #${state.tag}` : tagLabel;
+  if (state.tag) $("tag-filters").open = true;
   $("filters").replaceChildren(...allTags.map(tag => (
     button("#" + tag, () => { state.tag = state.tag === tag ? null : tag; renderGraph(); }, {pressed: state.tag === tag})
   )));
