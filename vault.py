@@ -1609,6 +1609,45 @@ class Vault:
         details, content = self._attachment(note_id, attachment_id)
         return details["name"], content
 
+    def editable_attachment(self, note_id: str, attachment_id: str) -> tuple[dict[str, Any], bytes]:
+        details, content = self._attachment(note_id, attachment_id)
+        if self.notes[note_id].trashed or details.get("trashed"):
+            raise VaultError("Restore the attachment from Trash before editing it.", 409)
+        if details.get("drawing") or details.get("managed") or Path(details["name"]).suffix.lower() in {".canvas", ".mindmap"}:
+            raise VaultError("Use the attachment’s own editor.", 415)
+        return details, content
+
+    def replace_attachment(self, note_id: str, attachment_id: str, filename: str,
+                           checksum: str, content: bytes) -> dict[str, Any]:
+        cipher = self.require_unlocked()
+        details, previous = self.editable_attachment(note_id, attachment_id)
+        if not hmac.compare_digest(hashlib.sha256(previous).hexdigest(), checksum):
+            raise VaultError("This attachment changed. Reopen it before saving another version.", 409)
+        name = details["name"]
+        if Path(filename).suffix.lower() != Path(name).suffix.lower():
+            raise VaultError("Select an edited file with the same extension as the original.", 415)
+        if len(content) > MAX_ATTACHMENT:
+            raise VaultError("An attachment can be up to 64 MiB.", 413)
+        digest = hashlib.sha256(content).hexdigest()
+        if digest == checksum:
+            return {"checksum": digest, "changed": False}
+        from document_preview import validate_document_replacement
+        validate_document_replacement(name, content)
+        terms = attachment_terms(name, content)
+        if terms:
+            details["topicTerms"] = terms
+        else:
+            details.pop("topicTerms", None)
+        ident = note_id + attachment_id
+        metadata = b"\x00" + json.dumps(details, ensure_ascii=False).encode()
+        with self.connection() as database, database:
+            database.execute("UPDATE attachments SET name = ?, contents = ? WHERE id = ? AND note_id = ?", (
+                seal(cipher, metadata, self._context("filename", ident)),
+                seal(cipher, content, self._context("attachment", ident)), attachment_id, note_id,
+            ))
+        self.changes += 1
+        return {"checksum": digest, "changed": True}
+
     def _attachment(self, note_id: str, attachment_id: str) -> tuple[dict[str, Any], bytes]:
         cipher = self.require_unlocked()
         self.require_note_unlocked(note_id)
@@ -1776,7 +1815,7 @@ class Vault:
         self.changes += 1
         return {"checksum": hashlib.sha256(content).hexdigest()}
 
-    def backup(self, destination: Path) -> None:
+    def backup(self, destination: Path, *, strip_ai: bool = True) -> None:
         descriptor, name = tempfile.mkstemp(prefix=".snapshot-", dir=destination.parent)
         os.close(descriptor)
         temporary = Path(name)
@@ -1786,10 +1825,11 @@ class Vault:
                 try:
                     source.backup(target)
                     target.execute("PRAGMA secure_delete = ON")
-                    with target:
-                        removed = target.execute("DELETE FROM metadata WHERE name GLOB 'ai_*'").rowcount
-                    if removed:
-                        target.execute("VACUUM")
+                    if strip_ai:
+                        with target:
+                            removed = target.execute("DELETE FROM metadata WHERE name GLOB 'ai_*'").rowcount
+                        if removed:
+                            target.execute("VACUUM")
                     if target.execute("PRAGMA quick_check").fetchone() != ("ok",):
                         raise VaultError("The backup failed its integrity check.")
                 finally:

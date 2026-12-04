@@ -1707,8 +1707,8 @@ span[data-mm-size="72"] { font-size: 72pt; }
 
 /* V50: full-bleed themed pages, accessible gallery and in-note previews. */
 .note-page { --note-edge: 28px; padding-inline: var(--note-edge); }
-.note-cover { position: relative; overflow: hidden; width: calc(100% + 2 * var(--note-edge)); max-width: none; height: clamp(150px, 23vh, 275px); border-radius: 0; margin: -36px calc(-1 * var(--note-edge)) 20px; background: var(--surface); }
-#note-cover-image { width: 100%; height: 100%; display: block; object-fit: cover; }
+.note-cover { width: calc(100% + 2 * var(--note-edge)); margin: -36px calc(-1 * var(--note-edge)) 20px; background: var(--surface); }
+#note-cover-image { display: block; width: 100%; max-width: 881px; height: auto; aspect-ratio: 881 / 216; margin-inline: auto; }
 .page-top-actions { opacity: 1; flex-wrap: wrap; }
 .note-page-icon { font-size: 48px; line-height: 1.2; }
 .note-wide .note-canvas { width: 100%; }
@@ -1726,7 +1726,7 @@ span[data-mm-size="72"] { font-size: 72pt; }
   background: var(--surface); color: var(--text); text-align: start; font-weight: 600;
 }
 .cover-choice > span:last-child { display: flex; align-items: center; padding: 6px 8px; }
-.cover-preview { display: block; width: 100%; height: 100%; object-fit: cover; background: var(--sidebar); }
+.cover-preview { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--sidebar); }
 span.cover-preview { border-bottom: 1px dashed var(--border); }
 #cover-empty { color: var(--muted); }
 .cover-choice[aria-pressed=true], .page-icon-gallery button[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1736,6 +1736,15 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .note-inline-files > header { display: flex; justify-content: space-between; color: var(--muted); font-size: .82rem; }
 #inline-file-list { display: grid; gap: 8px; min-width: 0; }
 .note-file-card { min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.n-file-slot { margin-block: 12px; color: var(--muted); }
+#viewer-edit-tools { justify-content: flex-start; gap: 8px; }
+#viewer-edit-tools .edit-status { color: var(--muted); font-size: .82rem; }
+#viewer-edit-tools .edit-status.error { color: var(--danger); }
+.document-edit-dialog { width: min(760px, 94vw); }
+.document-edit-fields { display: grid; gap: 12px; overflow: auto; max-height: 62dvh; padding: 4px; }
+.document-edit-fields label { display: grid; gap: 4px; color: var(--muted); }
+.document-edit-fields :is(input, textarea) { width: 100%; }
+.document-edit-dialog form > button { margin-inline-end: 6px; }
 .note-file-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px; }
 .note-file-toggle { flex: 1 1 160px; text-align: left; overflow-wrap: anywhere; white-space: normal; }
 .note-file-toggle::before { content: '▸ '; }
@@ -1743,7 +1752,7 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .note-file-preview { border-top: 1px solid var(--border); max-height: min(68vh, 720px); min-height: 100px; }
 .stage.is-split #reading-panel .note-page { --note-edge: 20px; }
 .stage.is-split #reading-panel .note-cover { margin-top: -24px; }
-@media(max-width: 760px) { .note-page { --note-edge: .8rem; } .note-cover { height: 150px; } }
+@media(max-width: 760px) { .note-page { --note-edge: .8rem; } }
 
 /* Progress strip has its own row; the page must retain the full scroll area. */
 .reading { grid-template-rows: auto 2px minmax(0, 1fr); }
@@ -1803,7 +1812,9 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 ::highlight(mm-spelling) { text-decoration: underline dotted #ed5260; text-decoration-thickness: 1px; }
 .spell-overlay { position: fixed; inset: 0; z-index: 6; pointer-events: none; }
 .spell-overlay > span { position: absolute; border-bottom: 1px dotted #ed5260; }
-.spell-suggestions { position: fixed; right: auto; width: min(175px, calc(100vw - 8px)); }
+.spell-suggestions { position: fixed; right: auto; display: grid; gap: 3px; width: max-content; min-width: min(150px, calc(100vw - 8px)); max-width: calc(100vw - 8px); }
+.spell-suggestions > button { display: block; text-align: start; overflow-wrap: anywhere; min-height: 30px; white-space: normal; }
+.spell-undo { position: fixed; z-index: 31; min-height: 27px; padding: 2px 8px; font-size: .8rem; }
 @media (max-width: 1000px) {
   .workspace, .workspace.inspector-closed:not(.sidebar-closed), .workspace.sidebar-closed:not(.inspector-closed), .workspace:not(.sidebar-closed):not(.inspector-closed) { grid-template-columns: minmax(0,1fr); grid-template-areas: "stage"; }
   .workspace > .library, .workspace > .editor { width: min(320px, 90vw); }

@@ -1,6 +1,8 @@
 """Real Chromium regression for V51 responsive note chrome and offline spelling."""
 import os
 import re
+from io import BytesIO
+from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
 from layout_v23 import boot
 from inline_format_v45 import make_note, select_chars, PASSWORD
@@ -17,6 +19,69 @@ def click_spelling_mark(page, word):
         return [left + width / 2, top + height / 2];
     }""", word)
     page.mouse.click(x, y)
+
+
+def attach_in_note(page, name, content):
+    with page.expect_file_chooser() as picker:
+        page.click('#note-add-attachment')
+    picker.value.set_files({'name': name, 'mimeType': 'application/octet-stream', 'buffer': content})
+    card = page.locator('.notion-doc .n-file-slot .note-file-card').filter(has_text=name)
+    expect(card).to_be_visible()
+    return card
+
+
+def pdf_form():
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [5 0 R] /Contents 4 0 R >>',
+        b'<< /Length 0 >>\nstream\n\nendstream',
+        b'<< /Type /Annot /Subtype /Widget /FT /Tx /T (Full name) /V (Original) /P 3 0 R /F 4 /Rect [30 300 320 325] >>',
+        b'<< /Fields [5 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    data = b'%PDF-1.7\n'
+    offsets = []
+    for index, item in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f'{index} 0 obj\n'.encode() + item + b'\nendobj\n'
+    xref = len(data)
+    data += f'xref\n0 {len(offsets) + 1}\n0000000000 65535 f \n'.encode()
+    data += ''.join(f'{offset:010d} 00000 n \n' for offset in offsets).encode()
+    return data + f'trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+
+def check_editable_documents(page):
+    make_note(page, 'Editable materials', 'Keep the attachments here.')
+    docx = BytesIO()
+    with ZipFile(docx, 'w') as package:
+        package.writestr('word/document.xml', '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p><w:r><w:t>Original Word paragraph</w:t></w:r></w:p></w:body></w:document>''')
+    word = attach_in_note(page, 'report.docx', docx.getvalue())
+    word.get_by_role('button', name='Open editor').click()
+    page.get_by_role('button', name='Edit text', exact=True).click()
+    page.get_by_label('Paragraph 1').fill('Updated Word paragraph')
+    page.get_by_role('button', name='Save changes', exact=True).click()
+    expect(page.locator('#viewer-content')).to_contain_text('Updated Word paragraph')
+    page.click('#viewer-close')
+    pdf = attach_in_note(page, 'form.pdf', pdf_form())
+    pdf.get_by_role('button', name='Open editor').click()
+    expect(page.locator('#viewer-content canvas[aria-label="PDF, page 1"]')).to_be_visible()
+    page.get_by_role('button', name='Edit form fields').click()
+    page.get_by_label('Full name').fill('Updated value')
+    page.get_by_role('button', name='Save changes', exact=True).click()
+    expect(page.get_by_role('dialog', name='Edit form.pdf')).to_be_hidden()
+    expect(page.locator('#viewer-content canvas[aria-label="PDF, page 1"]')).to_be_visible()
+    page.get_by_role('button', name='Edit form fields').click()
+    expect(page.get_by_label('Full name')).to_have_value('Updated value')
+    page.get_by_role('button', name='Cancel', exact=True).click()
+    page.click('#viewer-close')
+    page.reload()
+    expect(page.locator('#workspace')).to_be_visible()
+    if not page.locator('#notes').is_visible():
+        page.click('#toggle-sidebar')
+    page.locator('#notes').get_by_role('button', name='Editable materials', exact=True).click()
+    expect(page.locator('.notion-doc .n-file-slot')).to_have_count(2)
 
 
 def check_spelling_interactions(page):
@@ -72,6 +137,12 @@ def check_spelling_interactions(page):
     page.keyboard.press("Space")
     expect(paragraph).to_have_text("Spelling,")
     expect(paragraph.locator("b, strong")).to_have_text("ing")
+    correction = page.get_by_role("button", name="Undo correction to Spelling")
+    expect(correction).to_be_visible()
+    correction.click()
+    expect(paragraph).to_have_text("Speling,")
+    page.keyboard.press("Control+z")
+    expect(paragraph).to_have_text("Spelling,")
     expect(menu).to_be_hidden()
     expect(page.locator("#note-undo")).to_be_enabled()
     page.keyboard.press("Control+z")
@@ -85,6 +156,12 @@ def check_spelling_interactions(page):
     page.keyboard.type("today")
     expect(paragraph).to_have_text("Spelling, library today")
 
+    language = page.locator("#language-menu summary")
+    if not language.is_visible():
+        page.locator("#file-menu summary").click()
+    language.click()
+    page.locator("#spell-language").select_option("en")
+    page.click("#reader-path")
     mixed = "Hello world! Salom, bugun spelingg, please. qzxqzxqz "
     make_note(page, "Mixed spelling and formatting", mixed)
     start = mixed.index("spelingg")
@@ -96,7 +173,7 @@ def check_spelling_interactions(page):
         const words = [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString());
         return words.includes('spelingg') && words.includes('qzxqzxqz');
     }""")
-    allowed = {"salom", "bugun", "spelingg", "qzxqzxqz"}
+    allowed = {"spelingg", "qzxqzxqz"}
     marks = spelling_marks(page)
     assert set(word.lower() for word in marks) <= allowed, (marks, paragraph.inner_html())
     with page.expect_response(lambda response: response.url.endswith("/api/spelling") and
@@ -104,6 +181,17 @@ def check_spelling_interactions(page):
         click_spelling_mark(page, "qzxqzxqz")
     assert lookup.value.json() == {"suggestions": []}
     expect(menu).to_be_hidden()
+    make_note(page, 'Separate suggestions', 'This is a sinple test. ')
+    page.click('#reader-path')
+    page.wait_for_function("""() => [...(CSS.highlights.get('mm-spelling') || [])]
+        .some(range => range.toString() === 'sinple')""")
+    click_spelling_mark(page, 'sinple')
+    expect(menu.get_by_role('button')).to_have_count(4)
+    suggestions = menu.get_by_role('button').all()
+    assert len({round(suggestion.bounding_box()['y']) for suggestion in suggestions}) == len(suggestions)
+    page.locator('#notes').get_by_role('button', name='Mixed spelling and formatting', exact=True).click()
+    page.wait_for_function("""() => [...(CSS.highlights.get('mm-spelling') || [])]
+        .some(range => range.toString() === 'spelingg')""")
     click_spelling_mark(page, "spelingg")
     expect(menu.get_by_role("button").first).to_have_text("spelling")
     original = paragraph.text_content()
@@ -117,7 +205,6 @@ def check_spelling_interactions(page):
         .some(range => range.toString() === 'spelingg')""")
     click_spelling_mark(page, "spelingg")
     expect(menu).to_be_visible()
-    language = page.locator("#language-menu summary")
     if not language.is_visible():
         page.locator("#file-menu summary").click()
     language.click()
@@ -127,6 +214,15 @@ def check_spelling_interactions(page):
     expect(page.locator("#spell-toggle")).to_have_attribute("aria-checked", "false")
     assert all(url.startswith("http://127.0.0.1:") for url, _ in spell_requests)
     page.remove_listener("request", on_request)
+    page.locator("#spell-language").select_option("auto")
+    page.locator("#spell-toggle").click()
+    page.click("#reader-path")
+    make_note(page, "Uzbek and English", "Salom bugun kitobimni o'qiyapman. You will recieve a message. ")
+    page.click("#reader-path")
+    page.wait_for_function("""() => [...(CSS.highlights.get('mm-spelling') || [])]
+        .some(range => range.toString() === 'recieve')""")
+    assert spelling_marks(page) == ["recieve"]
+    expect(paragraph).to_have_text("Salom bugun kitobimni o'qiyapman. You will recieve a message.")
 
 
 def main():
@@ -174,10 +270,27 @@ def main():
             expect(page.locator('#note-cover')).to_have_class('note-cover cov-40')
             expect(page.locator('#note-cover-image')).to_have_attribute('src', '/assets/covers/cov-40.webp')
             page.wait_for_function("() => document.querySelector('#note-cover-image').naturalWidth > 0")
-            page.locator('#attachment-file').set_input_files({'name': 'example.txt', 'mimeType': 'text/plain', 'buffer': b'V51 attachment'})
-            expect(page.locator('#inline-file-list .note-file-preview')).to_contain_text('V51 attachment')
+            cover = page.locator('#note-cover-image')
+            assert cover.evaluate("img => Math.abs(img.clientWidth / img.clientHeight - img.naturalWidth / img.naturalHeight) < .04 && img.clientWidth <= img.naturalWidth")
+            page.evaluate("""() => {
+                const editor = document.querySelector('.notion-doc');
+                editor.focus();
+                window.getSelection().collapse(editor.querySelector('p').firstChild, 21);
+            }""")
+            card = attach_in_note(page, 'example.txt', b'Original attachment')
+            assert card.evaluate("el => el.parentElement.previousElementSibling.textContent === 'The speling needs cor'")
+            assert card.evaluate("el => el.parentElement.nextElementSibling.textContent.startsWith('rection.')")
+            card.get_by_role('button', name='example.txt').click()
+            expect(card.locator('.note-file-preview')).to_contain_text('Original attachment')
+            card.get_by_role('button', name='Open editor').click()
+            page.get_by_role('button', name='Edit text', exact=True).click()
+            page.get_by_label('File text').fill('Edited attachment')
+            page.get_by_role('button', name='Save changes', exact=True).click()
+            expect(page.locator('#viewer-content')).to_contain_text('Edited attachment')
+            page.click('#viewer-close')
+            expect(card).to_be_visible()
             page.locator('.note-file-card .note-file-remove').click()
-            expect(page.locator('#inline-file-list .note-file-card')).to_have_count(0)
+            expect(page.locator('.notion-doc .note-file-card')).to_have_count(0)
             page.click('#open-templates')
             expect(page.locator('#template-grid .template-card')).to_have_count(28)
             page.fill('#template-search', 'Career development plan')
@@ -225,8 +338,9 @@ def main():
             if not page.locator("#nav-home").is_visible():
                 page.click("#toggle-sidebar")
             check_spelling_interactions(page)
+            check_editable_documents(page)
             browser.close()
-            print('PASS V51 spelling, attachments, templates, covers, menus and eight window sizes')
+            print('PASS spelling, attachments, DOCX/PDF editing, covers, menus and eight window sizes')
     finally:
         server.terminate()
         server.wait(timeout=10)

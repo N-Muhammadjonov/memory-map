@@ -122,6 +122,7 @@ export class FileViewer {
     this.request = request;
     this.openReference = openReference;
     this.mindMapOptions = mindMapOptions;
+    this.editHost = mindMapOptions?.editHost;
     this.active = null;
   }
 
@@ -139,14 +140,17 @@ export class FileViewer {
     this.container.replaceChildren();
     this.container.classList.remove("canvas-content", "mind-map-content");
     this.tools.replaceChildren();
+    this.editHost?.replaceChildren();
     this.tools.inert = false;
     this.heading.textContent = "";
   }
 
   async flush() {
-    this.active?.board?.finishRename(true);
-    await this.active?.board?.flush();
-    await this.active?.markup?.flush();
+    const session = this.active;
+    session?.board?.finishRename(true);
+    await session?.board?.flush();
+    await session?.markup?.flush();
+    await session?.edit?.pending;
   }
 
   moveMindMapTo(target) {
@@ -184,6 +188,9 @@ export class FileViewer {
     this.heading.textContent = file.mapTitle || file.name;
     this.message("Opening file…");
     const suffix = extension(file.name);
+    if (this.editHost && canEdit && !file.drawing && !file.managed && !["mindmap", "canvas"].includes(suffix)) {
+      void this.showEditControls(session);
+    }
     try {
       if (OFFICE.has(suffix)) {
         const data = await this.request(path + "?view=document", {signal: session.abort.signal});
@@ -289,6 +296,185 @@ export class FileViewer {
         this.message(`${error.message || "Could not open the file."} You can download it above.`, true);
       }
     }
+  }
+
+  async showEditControls(session) {
+    const url = session.path + "?view=edit";
+    const {signal} = session.abort;
+    const message = el("span");
+    message.className = "edit-status";
+    message.setAttribute("role", "status");
+    try {
+      const info = await this.request(url, {signal});
+      if (this.active !== session) return;
+      const input = el("input");
+      input.type = "file";
+      input.hidden = true;
+      const suffix = extension(session.file.name);
+      if (suffix) input.accept = "." + suffix;
+      const upload = el("button", "Upload edited version");
+      const open = el("button", "Edit in desktop app");
+      const save = el("button", "Save edits to vault");
+      const inApp = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
+      const controls = [inApp, upload, open, save];
+      inApp.hidden = !(suffix === "docx" || suffix === "pdf" || TEXT.has(suffix));
+      for (const control of controls) control.type = "button";
+      open.hidden = !info.native;
+      save.hidden = !info.workingCopy;
+      session.edit = {...info};
+      const execute = async action => {
+        if (this.active !== session || session.edit.pending) return;
+        for (const control of controls) control.disabled = true;
+        message.classList.remove("error");
+        const job = Promise.resolve().then(action);
+        session.edit.pending = job;
+        try { await job; }
+        catch (error) {
+          if (this.active !== session) return;
+          message.textContent = error.message;
+          message.classList.add("error");
+        } finally {
+          session.edit.pending = null;
+          for (const control of controls) control.disabled = false;
+        }
+      };
+      const saved = async result => {
+        if (this.active !== session) return;
+        if (!result.changed) { message.textContent = "No changes to save."; return; }
+        this.mindMapOptions.onAttachmentEdit?.(session.file);
+        const refresh = this.open(session.noteId, session.file, session.canEdit);
+        this.active.returnNoteId = session.returnNoteId;
+        await refresh;
+      };
+      const replace = file => {
+        const params = new URLSearchParams({view: "edit", name: file.name, checksum: session.edit.checksum});
+        return this.request(session.path + "?" + params, {file, signal});
+      };
+      inApp.addEventListener("click", () => void execute(async () => {
+        await session.markup?.flush();
+        const wordPath = session.path + "?view=docx-edit";
+        if (suffix === "docx") {
+          const {paragraphs} = await this.request(wordPath, {signal});
+          if (this.active !== session) return;
+          if (!paragraphs.length) throw new Error("Use a desktop editor for this document’s layout.");
+          this.openEditDialog(session, paragraphs.map(item => ({...item, label: "Paragraph " + (item.id + 1)})),
+            changes => this.request(wordPath, {body: {checksum: session.edit.checksum, paragraphs: changes}, signal}), saved);
+        } else if (suffix === "pdf") {
+          if (!session.document) throw new Error("Open the PDF before editing its fields.");
+          const fields = await session.document.getFieldObjects();
+          if (this.active !== session) return;
+          const entries = Object.entries(fields || {}).flatMap(([label, items]) => items
+            .filter(field => field.type === "text" && field.editable && !field.password)
+            .map(field => ({id: field.id, label, text: String(field.value ?? ""),
+              multiline: field.multiline, maxLength: field.charLimit || 12_000})));
+          if (!entries.length) throw new Error("This PDF has no editable text fields. Use the desktop editor or the markup tools.");
+          this.openEditDialog(session, entries, async changes => {
+            const storage = session.document.annotationStorage;
+            for (const {id, text} of changes) storage.setValue(id, {value: text});
+            try {
+              const bytes = await session.document.saveDocument();
+              return await replace(new File([bytes], session.file.name));
+            } catch (error) {
+              for (const {id} of changes) storage.remove(id);
+              throw error;
+            }
+          }, saved);
+        } else {
+          const response = await this.request(session.path, {blob: true, signal});
+          const blob = await response.blob();
+          if (this.active !== session) return;
+          if (blob.size > TEXT_LIMIT) throw new Error("Use a desktop editor for text files larger than 512 KiB.");
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+          const bom = byteHeader(bytes, [239, 187, 191]) ? "\uFEFF" : "";
+          const windowsLines = /\r\n/.test(text) && !/(^|[^\r])\n/.test(text);
+          this.openEditDialog(session, [{id: 0, label: "File text", text: text.replace(/\r\n/g, "\n"), multiline: true}],
+            changes => replace(new File([bom, windowsLines ? changes[0].text.replaceAll("\n", "\r\n") : changes[0].text], session.file.name)), saved);
+        }
+      }));
+      open.addEventListener("click", () => void execute(async () => {
+        await this.request(url, {body: {action: "open"}, signal});
+        if (this.active !== session) return;
+        save.hidden = false;
+        message.textContent = "Save the working copy in your desktop editor, then save it to the vault here.";
+      }));
+      save.addEventListener("click", () => void execute(async () => {
+        await session.markup?.flush();
+        await saved(await this.request(url, {body: {action: "save"}, signal}));
+      }));
+      upload.addEventListener("click", () => input.click());
+      input.addEventListener("change", () => {
+        const [file] = input.files;
+        input.value = "";
+        if (!file) return;
+        void execute(async () => {
+          await session.markup?.flush();
+          await saved(await replace(file));
+        });
+      });
+      this.editHost.replaceChildren(inApp, open, save, upload, input, message);
+    } catch (error) {
+      if (this.active === session) {
+        message.textContent = error.message;
+        message.classList.add("error");
+        this.editHost.replaceChildren(message);
+      }
+    }
+  }
+
+  openEditDialog(session, fields, saveChanges, onSaved) {
+    const dialog = el("dialog");
+    dialog.className = "document-edit-dialog";
+    dialog.setAttribute("aria-label", "Edit " + session.file.name);
+    const form = el("form");
+    const lines = el("div");
+    lines.className = "document-edit-fields";
+    const error = el("p");
+    error.className = "error";
+    error.setAttribute("role", "alert");
+    const submit = el("button", "Save changes"), cancel = el("button", "Cancel");
+    submit.type = "submit";
+    cancel.type = "button";
+    cancel.addEventListener("click", () => dialog.close());
+    const entries = fields.map(field => {
+      const label = el("label", field.label);
+      const input = el(field.multiline ? "textarea" : "input");
+      input.spellcheck = false;
+      input.setAttribute("autocorrect", "off");
+      if (field.multiline) input.rows = fields.length === 1 ? 10 : 3;
+      if (field.maxLength || !field.multiline) input.maxLength = field.maxLength || 12_000;
+      input.value = field.text;
+      label.append(input);
+      lines.append(label);
+      return {field, input};
+    });
+    form.append(el("h2", session.file.name), lines, error, cancel, submit);
+    dialog.append(form);
+    this.editHost.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), {once: true});
+    dialog.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (this.active !== session || submit.disabled) return;
+      const changes = entries.filter(({field, input}) => field.text !== input.value)
+        .map(({field, input}) => ({id: field.id, text: input.value}));
+      if (!changes.length) { dialog.close(); return; }
+      cancel.disabled = submit.disabled = true;
+      error.textContent = "";
+      const job = saveChanges(changes);
+      session.edit.pending = job;
+      try {
+        const result = await job;
+        dialog.close();
+        await onSaved(result);
+      } catch (failure) {
+        if (this.active === session) error.textContent = failure.message;
+      } finally {
+        session.edit.pending = null;
+        cancel.disabled = submit.disabled = false;
+      }
+    });
+    dialog.showModal();
   }
 
   fileSize(bytes) {

@@ -162,6 +162,11 @@
           <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling and fix clear typos after Space on this device">
             <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
+          <select id="spell-language" class="compact" aria-label="Spelling language" title="Spelling language for note text">
+            <option value="auto">Auto (English / Uzbek)</option>
+            <option value="en">English spelling</option>
+            <option value="uz">Uzbek text</option>
+          </select>
           </div></details>
           <button type="button" id="cycle-theme" class="ghost-btn" title="Theme: Dark / Slate / Paper">Theme</button>
           <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false">◨</button>
@@ -324,7 +329,7 @@
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
 
         <div class="note-page">
-          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt=""></div>
+          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt="" width="881" height="216"></div>
           <div class="note-canvas">
             <div class="page-top-actions">
               <button type="button" id="cycle-cover" class="ghost-btn" aria-haspopup="dialog">Cover &amp; icon</button>
@@ -384,15 +389,15 @@
               </section>
             </div>
 
-            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
-              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
-              <div id="inline-file-list"></div>
-            </section>
             <!-- Rich block editor -->
             <div id="notion-editor" class="notion-editor"></div>
 
             <!-- Optional Raw Markdown Source Mode (only when user clicks MD) -->
             <textarea id="body" class="source-textarea" maxlength="200000" hidden spellcheck="false"></textarea>
+            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
+              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
+              <div id="inline-file-list"></div>
+            </section>
           </div>
         </div>
       </article>
@@ -418,6 +423,7 @@
           </div>
         </header>
         <p id="viewer-drawing-error" class="viewer-drawing-error error" role="alert" hidden></p>
+        <div class="viewer-tools" id="viewer-edit-tools"></div>
         <div class="viewer-tools" id="viewer-tools"></div>
         <div class="viewer-content" id="viewer-content" aria-live="polite"></div>
       </section>
@@ -787,12 +793,23 @@
         <label><input id="agent-proposals" type="checkbox"> Propose edits</label>
         <button type="button" id="agent-refresh">Refresh proposals</button>
       </div>
-      <p class="plan-meta">While enabled, this key grants read access to your unlocked vault. Every edit proposal needs your approval. Locking the vault revokes the key.</p>
+      <p class="plan-meta">Agents can recall approved facts and open linked notes while the vault is unlocked. You approve new facts and note changes.</p>
       <p id="agent-review-status" role="status"></p>
       <div id="agent-review"></div>
+      <details id="memory-bank-panel">
+        <summary>Shared memory</summary>
+        <form id="memory-fact-form"><label>New fact <input id="memory-fact" required maxlength="600"></label>
+          <button type="submit">Save fact</button>
+        </form>
+        <label>Recall <input id="memory-recall" type="search" maxlength="400" placeholder="Find a fact"></label>
+        <ul id="memory-results" class="compact-list"></ul>
+        <p id="memory-brief-heading" hidden></p>
+        <ul id="memory-brief" class="compact-list" hidden></ul>
+      </details>
       <details id="agent-credentials" hidden>
         <summary>Connection</summary>
         <p><label>Address <input id="agent-url" readonly></label></p>
+        <p id="agent-private-address" hidden><label>Private MCP <input id="agent-private-url" readonly></label></p>
         <p><label>Key <input id="agent-key" type="password" readonly></label>
         <button id="agent-key-show" type="button">Show key</button>
         <button id="agent-rotate" type="button">Rotate key</button></p>

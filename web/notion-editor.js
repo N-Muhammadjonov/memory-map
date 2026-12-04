@@ -297,7 +297,8 @@ export function inlineMdToHtml(md) {
 }
 
 const MIND_MAP_LINK = /^\[Mind map\]\(attachment:([0-9a-f]{32}) "Mind map"\)\s*$/;
-const CONTINUATION_BLOCK = ".n-code-box, .n-mermaid, .n-math, .n-table-wrap, details.n-toggle, hr, .n-mind-slot:not([hidden])";
+const ATTACHMENT_BLOCK = /^\[([^\]\n]+)\]\(attachment:([0-9a-f]{32})\)\s*$/;
+const CONTINUATION_BLOCK = ".n-code-box, .n-mermaid, .n-math, .n-table-wrap, details.n-toggle, hr, .n-file-slot, .n-mind-slot:not([hidden])";
 const SYMBOL_SHORTCUTS = {
   "<=>": "⇔", "<->": "↔", "==>": "⇒", "<==": "⇐",
   "=>": "⇒", "->": "→", "<-": "←",
@@ -522,6 +523,13 @@ export function markdownToDocHtml(markdown) {
       continue;
     }
 
+    const attachment = line.match(ATTACHMENT_BLOCK);
+    if (attachment) {
+      html.push(`<div class="n-file-slot" contenteditable="false" data-file-id="${attachment[2]}" data-file-name="${escapeHtml(attachment[1])}"></div>`);
+      i++;
+      continue;
+    }
+
     const mindMap = line.match(MIND_MAP_LINK);
     if (mindMap) {
       html.push(`<div class="n-mind-slot" contenteditable="false" data-map-id="${mindMap[1]}" hidden></div>`);
@@ -536,6 +544,7 @@ export function markdownToDocHtml(markdown) {
       i < lines.length &&
       lines[i].trim() !== "" &&
       !MIND_MAP_LINK.test(lines[i]) &&
+      !ATTACHMENT_BLOCK.test(lines[i]) &&
       !/^!\[[^\]]*\]\(attachment:[0-9a-f]{32}\)\s*$/.test(lines[i]) &&
       !/^(?:`{3,}|~{3,}|\$\$| {0,3}#{1,6}\s|>|---+|\*\*\*+|___+|<details|\s*[-+*]\s+|\s*\d+[.)]\s+)/i.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
@@ -603,6 +612,8 @@ export function docDomToMarkdown(root) {
       blocks.push(`$$\n${child.dataset.math || ""}\n$$`);
     } else if (child.classList.contains("n-mind-slot")) {
       blocks.push(`[Mind map](attachment:${child.dataset.mapId} "Mind map")`);
+    } else if (child.classList.contains("n-file-slot")) {
+      blocks.push(`[${child.dataset.fileName}](attachment:${child.dataset.fileId})`);
     } else if (child.classList.contains("n-img-slot")) {
       blocks.push(`![${child.dataset.imgAlt ?? "Image"}](${child.dataset.imgSrc || ""})`);
     } else if (tag === "details") {
@@ -1606,6 +1617,36 @@ export class NotionEditor {
 
   getValue() {
     return docDomToMarkdown(this.doc);
+  }
+
+  insertAttachment(markdown, point, afterBlock) {
+    if (this.readOnly) return null;
+    const holder = this.doc.ownerDocument.createElement("div");
+    holder.innerHTML = markdownToDocHtml(markdown);
+    const insert = holder.firstElementChild;
+    if (afterBlock?.parentNode === this.doc) {
+      afterBlock.after(insert);
+    } else {
+      const block = point && this.doc.contains(point.startContainer) && closestBlock(point.startContainer, this.doc);
+      if (block?.tagName === "P") {
+        const tail = point.cloneRange();
+        tail.setEnd(block, block.childNodes.length);
+        if (tail.toString().trim()) {
+          const continuation = this.doc.ownerDocument.createElement("p");
+          continuation.append(tail.extractContents());
+          block.after(continuation);
+        }
+        if (block.textContent.trim()) block.after(insert);
+        else block.replaceWith(insert);
+      } else if (block) {
+        block.after(insert);
+      } else {
+        this.doc.append(insert);
+      }
+    }
+    this.hydrateImages();
+    this.emit();
+    return insert;
   }
 
   emit() {

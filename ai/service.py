@@ -110,6 +110,9 @@ class AIService:
                 not parts.hostname or parts.username is not None or parts.password is not None or parts.query or parts.fragment
             ):
                 raise VaultError("Enter a valid provider base URL without credentials, query, or fragment.")
+            if name == "local_model" and (parts.hostname not in ("127.0.0.1", "::1", "localhost")
+                                          or parts.path.rstrip("/") not in ("", "/v1")):
+                raise VaultError("Enter the local model's loopback address, optionally ending in /v1.")
         settings.save(self.vault, CONFIG, config)
         self.reset()
         return self.status()

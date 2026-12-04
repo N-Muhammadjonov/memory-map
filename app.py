@@ -12,6 +12,7 @@ import posixpath
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from crypto_backend import InvalidTag
 
-from vault import MAX_ATTACHMENT, MAX_MARKUP, Vault, VaultError, clean_title, map_wikilinks, note_body, note_tags, title_key
+from vault import APPLICATION_ID, MAX_ATTACHMENT, MAX_MARKUP, Vault, VaultError, clean_title, map_wikilinks, note_body, note_tags, title_key
 import ai_providers
 from ai import proposals as ai_proposals
 from ai.context import configure_visibility, hidden_notes
@@ -37,6 +38,7 @@ from ai.service import AIService
 import build_config
 import hosting
 import markdown_mirror
+import memory_bank
 import settings
 import ui_prefs
 from telemetry import VERSION, Telemetry, check_for_updates
@@ -58,8 +60,10 @@ from public_share import (
     verify_unlock_cookie,
 )
 from document_preview import preview_office
+from document_edit import WorkingCopies, edit_word, word_text
 from archive_import import zip_entries
 from folder_import import MAX_IMPORT, read_import, valid_part
+from private_mcp import serve_private_mcp, tailnet_origin
 from portable_archive import SNAPSHOT, restore_snapshot
 from academic_export import export_note_docx, export_note_epub, parse_bibtex_to_note
 from snippet_runner import MAX_SOURCE, SnippetError, inspect_snippet, run_snippet, worker as snippet_worker
@@ -200,26 +204,29 @@ def add_markdown(vault: Vault, archive: zipfile.ZipFile, prefix: str = "") -> No
         archive.writestr(prefix + path, text)
 
 
-def configured_account(vault_path: Path | None = None, *, session_store: SessionStore | None = None) -> AccountClient:
+def configured_account(vault_path: Path | None = None, *, previous_path: Path | None = None,
+                       session_store: SessionStore | None = None) -> AccountClient:
     auth_url = os.environ.get("XOTIRA_AUTH_URL") or build_config.AUTH_URL
     if session_store is None and vault_path is not None:
-        session_store = DesktopSessionStore(auth_url, vault_path)
+        session_store = DesktopSessionStore(auth_url, vault_path, previous_path)
     return AccountClient(auth_url, os.environ.get("XOTIRA_AUTH_KEY") or build_config.AUTH_KEY,
                          build_config.AUTH_SITE_URL, session_store=session_store)
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, vault: Vault, backup_dir: Path | None, *, port: int = 0, ai_developer: bool = False, account: AccountClient | None = None) -> None:
+    def __init__(self, vault: Vault, backup_dir: Path | None, *, port: int = 0, ai_developer: bool = False,
+                 account: AccountClient | None = None, daily_backups: bool = False) -> None:
         self.vault = vault
         vault.unpublished_hook = lambda ids: hosting.unhost(vault, ids)
         self.telemetry = Telemetry(vault, os.environ.get("XOTIRA_STATS_URL") or build_config.STATS_URL,
                                    require_consent=build_config.REQUIRE_TELEMETRY_CONSENT)
-        self.updater = UpdateManager(default_vault().parent / "updates",
+        self.updater = UpdateManager(legacy_vault().parent / "updates",
                                      os.environ.get("XOTIRA_GITHUB_REPO") or build_config.GITHUB_REPO, VERSION)
         self.account = account if account is not None else configured_account()
         self.account_return: tuple[str, float] | None = None
         self.raise_workspace: Callable[[], None] | None = None
         self.android_handoff = False
+        self.working_copies = WorkingCopies(vault)
         self.voice = VoiceService()
         self.token = secrets.token_urlsafe(32)
         self.public_cookie_secret = secrets.token_urlsafe(32)
@@ -227,6 +234,7 @@ class Server(ThreadingHTTPServer):
         self.agent_enabled = False
         self.agent_proposals_enabled = False
         self.agent_proposals: dict[str, dict[str, Any]] = {}
+        self.mcp_url = ""
         self.mutex = RLock()
         self.native_close_event = Event()
         self.native_close_pending = False
@@ -237,11 +245,17 @@ class Server(ThreadingHTTPServer):
         self.last_backup = ""
         self.backup_changes = 0
         self.backup_at = 0.0
+        self.daily_backups = daily_backups
+        self.brief_at = self.watchdog_at = 0.0
         self.mirror_changes = 0
         self.mirror_at = 0.0
         super().__init__(("127.0.0.1", port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.working_copies.close()
 
     def prepare_native_close(self, trigger: Callable[[str], None]) -> bool:
         """Let the editor persist pending changes before stopping its local server."""
@@ -272,6 +286,7 @@ class Server(ThreadingHTTPServer):
             self.vault.lock()
         status = self.vault.status()
         if not status["unlocked"]:
+            self.working_copies.close()
             self.voice.cancel()
             self.ai.reset()
         if not status["unlocked"] and self.agent_enabled:
@@ -307,13 +322,32 @@ class Server(ThreadingHTTPServer):
             self.session_status()
             self.updater.check()
             now = time.monotonic()
-            if self.backup_dir is None or self.vault.changes == self.backup_changes or now < self.backup_at:
+            if now >= self.watchdog_at:
+                self.watchdog_at = now + 60
+                self.notify_service("WATCHDOG=1")
+            if self.vault.cipher is not None and now >= self.brief_at:
+                self.brief_at = now + BACKUP_INTERVAL
+                try:
+                    with self.vault.passive():
+                        memory_bank.update_brief(self.vault)
+                except (OSError, sqlite3.Error, VaultError, InvalidTag):
+                    pass
+            if self.backup_dir is None or not self.vault.exists or now < self.backup_at:
+                return
+            if not self.daily_backups and self.vault.changes == self.backup_changes:
                 return
             self.backup_at = now + BACKUP_INTERVAL
-            name = f"MemoryMap-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(4)}.xotira"
+            stamp = datetime.now().strftime("%Y%m%d" if self.daily_backups else "%Y%m%d-%H%M%S")
+            name = f"MemoryMap-daily-{stamp}.xotira" if self.daily_backups else f"MemoryMap-{stamp}-{secrets.token_hex(4)}.xotira"
+            target = self.backup_dir / name
+            if self.daily_backups and target.exists():
+                return
             try:
-                self.vault.backup(self.backup_dir / name)
-                self.record_backup(automatic=True)
+                self.vault.backup(target)
+                with self.vault.passive():
+                    self.record_backup(automatic=True)
+                if self.daily_backups:
+                    self.prune_daily_backups()
             except (OSError, sqlite3.Error, VaultError):
                 self.backup_error = "Avtomatik zaxira olinmadi. Disk ulanganini va bo‘sh joyni tekshiring."
                 self.backup_at = now + 30
@@ -329,6 +363,24 @@ class Server(ThreadingHTTPServer):
                 except (OSError, sqlite3.Error, VaultError):
                     pass
             self.mutex.release()
+
+    def prune_daily_backups(self) -> None:
+        snapshots = sorted((path for path in self.backup_dir.iterdir()
+                            if re.fullmatch(r"MemoryMap-daily-\d{8}\.xotira", path.name)), reverse=True)
+        for old in snapshots[14:]:
+            old.unlink(missing_ok=True)
+
+    @staticmethod
+    def notify_service(message: str) -> None:
+        address = os.environ.get("NOTIFY_SOCKET", "")
+        if sys.platform != "linux" or not address.startswith(("/", "@")):
+            return
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+                channel.settimeout(0.25)
+                channel.sendto(message.encode("ascii"), "\0" + address[1:] if address.startswith("@") else address)
+        except OSError:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -589,6 +641,18 @@ class Handler(BaseHTTPRequestHandler):
                     self.write_json(self.server.vault.import_folder(source, entries), 201)
                 return
             if self.command == "POST" and self.headers.get_content_type() == "application/octet-stream":
+                replacement = NOTE_PATH.fullmatch(route)
+                if replacement and replacement[2] and query.get("view") == ["edit"]:
+                    checksum = query.get("checksum", [""])[0]
+                    if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+                        raise VaultError("Reopen the attachment before replacing it.", 409)
+                    filename = query.get("name", [""])[0]
+                    content = self.read_body(MAX_ATTACHMENT)
+                    with self.server.mutex:
+                        if not self.server.session_status()["authenticated"]:
+                            raise VaultError("Sign in with Google to continue.", 401)
+                        self.write_json(self.server.vault.replace_attachment(*replacement.groups(), filename, checksum, content))
+                    return
                 upload = UPLOAD_PATH.fullmatch(route)
                 name = query.get("name", [""])[0]
                 if not upload or not name:
@@ -722,6 +786,7 @@ class Handler(BaseHTTPRequestHandler):
             elif body.get("action") == "sign-out":
                 self.server.account_return = None
                 vault.lock()
+                self.server.working_copies.close()
                 self.server.voice.cancel()
                 self.server.ai.reset()
                 self.server.close_agent_access()
@@ -752,6 +817,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/lock" and post:
             vault.lock()
+            self.server.working_copies.close()
             if voice := getattr(self.server, "voice", None):
                 voice.cancel()
             if ai := getattr(self.server, "ai", None):
@@ -1017,12 +1083,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.write_json({"proposals": [
                     {"id": key, **{field: value for field, value in item.items() if field != "expires"}}
                     for key, item in proposals.items()
-                ]})
+                ] + memory_bank.submissions(vault)})
                 return
             proposal_id = body.get("id")
             item = proposals.get(proposal_id) if isinstance(proposal_id, str) else None
             if item is None:
-                raise VaultError("The proposal is missing or has expired.", 404)
+                decision = body.get("decision")
+                if not isinstance(proposal_id, str) or decision not in {"approve", "reject"}:
+                    raise VaultError("Choose how to handle the proposal.")
+                fact = memory_bank.review(vault, proposal_id, decision == "approve")
+                self.write_json({"ok": True, **({"fact": fact} if fact else {})})
+                return
             if body.get("decision") == "reject":
                 del proposals[proposal_id]
                 self.write_json({"ok": True})
@@ -1058,9 +1129,18 @@ class Handler(BaseHTTPRequestHandler):
                 "proposals": self.server.agent_proposals_enabled,
                 "url": self.server.origin,
                 "key": self.server.agent_key if self.server.agent_enabled else "",
+                "privateMcpUrl": getattr(self.server, "mcp_url", ""),
                 "bridgePath": str(Path(__file__).with_name("brain_bridge.py").resolve()),
                 "stats": brain_stats(vault),
             })
+            return
+        if route == "/api/memory":
+            if post and body.get("action") == "forget":
+                memory_bank.forget(vault, body.get("id"))
+            elif post:
+                memory_bank.retain(vault, body.get("text"), body.get("noteId"))
+            self.write_json({"facts": memory_bank.recall(vault, query.get("q", [""])[0]),
+                             "brief": memory_bank.daily_brief(vault)})
             return
         action_match = NOTE_ACTION_PATH.fullmatch(route)
         if action_match:
@@ -1105,10 +1185,14 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if act == "lock":
                     vault.lock_note(note_id)
+                    self.server.working_copies.close(note_id)
                     self.write_json({"locked": True})
                     return
                 if act == "set":
-                    self.write_json(vault.set_note_password(note_id, body.get("password"), body.get("currentPassword", "")))
+                    updated = vault.set_note_password(note_id, body.get("password"), body.get("currentPassword", ""))
+                    if updated.get("locked"):
+                        self.server.working_copies.close(note_id)
+                    self.write_json(updated)
                     return
                 raise VaultError("Invalid note lock action.")
             if action == "export" and not post:
@@ -1157,6 +1241,30 @@ class Handler(BaseHTTPRequestHandler):
             note_id, attachment_id = target.groups()
             if attachment_id or route.endswith("/files"):
                 vault.require_note_unlocked(note_id)
+            if attachment_id and query.get("view") == ["docx-edit"]:
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details["name"]).suffix.lower() != ".docx":
+                    raise VaultError("Choose a DOCX attachment to edit Word text.", 415)
+                if not post:
+                    self.write_json({"paragraphs": word_text(content)})
+                else:
+                    checksum = body.get("checksum")
+                    if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
+                        raise VaultError("Reopen the DOCX before saving changes.", 409)
+                    edited = edit_word(content, body.get("paragraphs"))
+                    self.write_json(vault.replace_attachment(note_id, attachment_id, details["name"], checksum, edited))
+                return
+            if attachment_id and query.get("view") == ["edit"]:
+                copies = self.server.working_copies
+                if not post:
+                    self.write_json(copies.info(note_id, attachment_id))
+                elif body.get("action") == "open":
+                    self.write_json(copies.open(note_id, attachment_id))
+                elif body.get("action") == "save":
+                    self.write_json(copies.save(note_id, attachment_id))
+                else:
+                    raise VaultError("Choose how to edit the attachment.")
+                return
             if attachment_id and query.get("view") == ["markup"]:
                 selector = query.get("surface", ["1"])
                 if len(selector) != 1 or not re.fullmatch(r"[0-9]{1,6}", selector[0]):
@@ -1297,6 +1405,20 @@ class Handler(BaseHTTPRequestHandler):
     def handle_agent_api(self, route: str, query: dict[str, list[str]], body: dict[str, Any]) -> None:
         vault = self.server.vault
         post = self.command == "POST"
+        if route == "/api/agent/memory/recall" and not post:
+            limit = query.get("limit", ["10"])[0]
+            self.write_json({"facts": memory_bank.recall(vault, query.get("q", [""])[0],
+                                                       int(limit) if re.fullmatch(r"\d{1,2}", limit) else 10)})
+            return
+        if route == "/api/agent/memory/brief" and not post:
+            self.write_json(memory_bank.daily_brief(vault))
+            return
+        if route == "/api/agent/memory/retain" and post:
+            if not self.server.agent_proposals_enabled:
+                raise VaultError("Enable proposals to send facts to the memory inbox.", 403)
+            identity = memory_bank.submit(vault, body.get("text"), body.get("noteId"))
+            self.write_json({"proposalId": identity, "status": "pendingApproval"}, 202)
+            return
         if route == "/api/agent/health" and not post:
             self.write_json({"ok": True, "version": "6.0", **vault.status(), **brain_stats(vault)})
             return
@@ -1369,7 +1491,7 @@ class Handler(BaseHTTPRequestHandler):
         raise VaultError("AI Brain action not found.", 404)
 
 
-def default_vault() -> Path:
+def legacy_vault() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
         folder = home / "Library/Application Support/Xotira"
@@ -1380,13 +1502,64 @@ def default_vault() -> Path:
     return folder / "Xotira.xotira"
 
 
+def default_vault() -> Path:
+    home = Path.home()
+    documents = home / "Documents"
+    if sys.platform == "win32" and os.name == "nt":
+        from ctypes import POINTER, Structure, byref, c_ubyte, c_ulong, c_ushort, c_wchar_p, windll
+
+        class GUID(Structure):
+            _fields_ = [("a", c_ulong), ("b", c_ushort), ("c", c_ushort), ("d", c_ubyte * 8)]
+
+        known = GUID(0xFDD39AD0, 0x238F, 0x46AF, (c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7))
+        location = c_wchar_p()
+        try:
+            get_folder = windll.shell32.SHGetKnownFolderPath
+            get_folder.argtypes = (POINTER(GUID), c_ulong, c_wchar_p, POINTER(c_wchar_p))
+            if get_folder(byref(known), 0, None, byref(location)) == 0 and location.value:
+                documents = Path(location.value)
+        finally:
+            if location:
+                windll.ole32.CoTaskMemFree(location)
+    elif sys.platform.startswith("linux") and os.environ.get("MEMORY_MAP_ANDROID") != "1":
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "user-dirs.dirs"
+        try:
+            dirs = config.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            dirs = ""
+        entry = re.search(r'^XDG_DOCUMENTS_DIR="([^"\n]+)"$', dirs, re.M)
+        if entry:
+            value = Path(entry[1].replace("$HOME", str(home), 1))
+            if value.is_absolute() and value != home:
+                documents = value
+    return documents / "Memory Map Vaults" / "Xotira.xotira"
+
+
+def migrate_default_vault(destination: Vault, source_path: Path) -> None:
+    if destination.path.exists() or not source_path.is_file():
+        return
+    source = Vault(source_path)
+    with source.process_lock():
+        with source.connection() as database:
+            if database.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,):
+                raise VaultError("The previous vault could not be verified. Its original file is still in place.")
+        preference_file = destination.path.with_name("ui-prefs.json")
+        if not preference_file.exists():
+            preferences = ui_prefs.load(source_path.with_name("ui-prefs.json"))
+            if preferences:
+                ui_prefs.save(preference_file, preferences, [])
+        source.backup(destination.path, strip_ai=False)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", type=Path, default=default_vault(), help="Vault or backup file path")
+    parser.add_argument("--vault", type=Path, help="Vault or backup file path")
     parser.add_argument("--backup-dir", type=Path, help="Existing folder for automatic backups")
     parser.add_argument("--port", type=int, default=0, help="Local port (for example, 4720 for an AI agent)")
     parser.add_argument("--restore-zip", type=Path, help="Restore a portable ZIP to a new vault")
     parser.add_argument("--ai-dev", action="store_true", help="Enable offline AI developer mode")
+    parser.add_argument("--private-mcp-origin", type=tailnet_origin, help="Serve MCP through this private Tailscale HTTPS origin")
+    parser.add_argument("--private-mcp-port", type=int, default=8888, help="Loopback port for the private MCP relay")
     parser.add_argument("--check-auth-service", action="store_true", help="Check verified Google HTTPS connectivity without opening a vault")
     parser.add_argument("--check-spelling", action="store_true", help=argparse.SUPPRESS)
     launch_mode = parser.add_mutually_exclusive_group()
@@ -1405,59 +1578,77 @@ def main() -> None:
         if configured_account().google_available() is not True:
             raise SystemExit("Google account service is unavailable or HTTPS verification failed.")
         return
-    path = args.vault.expanduser().resolve()
-    backup_dir = args.backup_dir.expanduser().resolve() if args.backup_dir else None
+    path = (args.vault or default_vault()).expanduser().resolve()
+    previous_path = legacy_vault() if args.vault is None else None
+    backup_dir = args.backup_dir.expanduser().resolve() if args.backup_dir else (
+        path.parent / "Backups" if args.vault is None else None)
     os.umask(0o077)
     vault = Vault(path)
-    updater = UpdateManager(default_vault().parent / "updates",
+    updater = UpdateManager(legacy_vault().parent / "updates",
                             os.environ.get("XOTIRA_GITHUB_REPO") or build_config.GITHUB_REPO, VERSION)
     if not args.no_browser and not args.restore_zip and updater.launch_pending(sys.argv[1:]):
         return
     try:
         if args.restore_zip:
-            if args.vault == parser.get_default("vault"):
+            if args.vault is None or path == default_vault().resolve():
                 raise VaultError("Provide a new --vault file path with --restore-zip.")
             with vault.process_lock():
                 restore_snapshot(args.restore_zip.expanduser().resolve(), path)
             print(f"Restored: {path}", flush=True)
             return
-        with vault.process_lock(), Server(vault, backup_dir, port=args.port, ai_developer=args.ai_dev,
-                                                account=configured_account(path)) as server:
-            url = f"{server.origin}/#{server.token}"
-            if args.ready_file:
-                # Explicit, private test handoff for the windowed executable (no stdout).
-                fd = os.open(args.ready_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as ready:
-                    ready.write(url)
-            print(f"Memory map is running: {url}\nClose this window to quit.", flush=True)
-            print(f"AI Brain API: {server.origin}/api/agent/health", flush=True)
-            print(f"Vault: {path}", flush=True)
-            try:
-                if args.no_browser or args.browser:
-                    if args.browser:
-                        webbrowser.open(url)
-                    server.serve_forever(poll_interval=0.5)
+        with vault.process_lock():
+            if previous_path:
+                migrate_default_vault(vault, previous_path)
+                if backup_dir:
+                    backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            account = configured_account(path, previous_path=previous_path if previous_path and previous_path.is_file() else None)
+            with Server(vault, backup_dir, port=args.port, ai_developer=args.ai_dev, account=account,
+                        daily_backups=args.vault is None and args.backup_dir is None) as server:
+                server.working_copies.enabled = not args.no_browser
+                if args.private_mcp_origin:
+                    with serve_private_mcp(server, args.private_mcp_port, args.private_mcp_origin):
+                        run_server(vault, server, args)
                 else:
-                    # Native UI owns the main thread. Closing its window stops the local service.
-                    from native_shell import NativeWindowError, run_window
-                    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
-                    thread.start()
-                    try:
-                        run_window(url, prepare_close=server.prepare_native_close,
-                                   on_handoff_ready=lambda focus: setattr(server, "raise_workspace", focus))
-                    except NativeWindowError as error:
-                        raise VaultError(str(error)) from error
-                    finally:
-                        server.shutdown()
-                        thread.join(timeout=5)
-            except KeyboardInterrupt:
-                pass
-            finally:
-                with server.mutex:
-                    server.voice.cancel()
-                    vault.lock()
-    except (VaultError, OSError) as error:
+                    run_server(vault, server, args)
+    except (VaultError, OSError, sqlite3.Error) as error:
         raise SystemExit(f"Xotira: {error}") from error
+
+
+def run_server(vault: Vault, server: Server, args: argparse.Namespace) -> None:
+    url = f"{server.origin}/#{server.token}"
+    if args.ready_file:
+        # Explicit, private test handoff for the windowed executable (no stdout).
+        fd = os.open(args.ready_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as ready:
+            ready.write(url)
+    print(f"Memory map is running: {url}\nClose this window to quit.", flush=True)
+    print(f"AI Brain API: {server.origin}/api/agent/health", flush=True)
+    print(f"Vault: {vault.path}", flush=True)
+    server.notify_service("READY=1")
+    try:
+        if args.no_browser or args.browser:
+            if args.browser:
+                webbrowser.open(url)
+            server.serve_forever(poll_interval=0.5)
+        else:
+            # Native UI owns the main thread. Closing its window stops the local service.
+            from native_shell import NativeWindowError, run_window
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
+            thread.start()
+            try:
+                run_window(url, prepare_close=server.prepare_native_close,
+                           on_handoff_ready=lambda focus: setattr(server, "raise_workspace", focus))
+            except NativeWindowError as error:
+                raise VaultError(str(error)) from error
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        with server.mutex:
+            server.voice.cancel()
+            vault.lock()
 
 
 def report_desktop_startup_error(error: BaseException) -> None:

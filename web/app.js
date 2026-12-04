@@ -110,7 +110,13 @@ const mindMapActions = {
   onSave: () => { if (state.unlocked) void run(refresh); },
 };
 const viewer = new FileViewer($("viewer-content"), $("viewer-tools"), $("viewer-title"), request, openCanvasReference,
-  mindMapActions);
+  {...mindMapActions, editHost: $("viewer-edit-tools"), onAttachmentEdit: file => {
+    if (inlineFile?.id === file.id) closeInlineFile();
+    invalidateImage(file.id);
+    notionEditor.hydrateImages(`attachment:${file.id}`);
+    status("Edits saved to the vault.");
+    void run(refresh);
+  }});
 
 let savedViewWrites = Promise.resolve();
 let savedViewSequence = 0;
@@ -172,6 +178,7 @@ const notionEditor = new NotionEditor($("notion-editor"), $("slash-popover"), $(
   onChange: md => {
     $("body").value = md;
     scheduleSave();
+    renderInlineFiles();
   },
   resolveImage: (src, alt) => resolveEmbeddedImage(src, alt),
   getMindMaps: () => [...inlineMindViews].filter(([, entry]) => entry.noteId === state.note?.id)
@@ -1001,57 +1008,77 @@ function renderFiles() {
   renderInlineFiles();
 }
 
-// One read-only preview at a time: authenticated local requests, no public URLs.
+// Inline previews are anchored in the note body. Older files stay available below it.
 let inlineFile = null;
 function closeInlineFile() {
-  inlineFile?.view.close();
+  if (!inlineFile) return;
+  const {view, card} = inlineFile;
   inlineFile = null;
+  view.close();
+  card.querySelector(".note-file-toggle").setAttribute("aria-expanded", "false");
+  card.querySelector(".note-file-reader")?.remove();
 }
-function renderInlineFiles(openId = null) {
+
+function noteFileCard(file, note) {
+  const card = document.createElement("article");
+  card.className = "note-file-card";
+  card.dataset.fileId = file.id;
+  card.dataset.fileName = file.name;
+  const row = document.createElement("div"); row.className = "note-file-row";
+  const owner = file.noteId || note.id;
+  const toggle = button(file.name, () => {
+    if (inlineFile?.card === card) { closeInlineFile(); return; }
+    closeInlineFile();
+    toggle.setAttribute("aria-expanded", "true");
+    const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
+    const reader = document.createElement("div");
+    reader.className = "note-file-reader";
+    heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
+    reader.append(heading, tools, body);
+    card.append(reader);
+    const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
+    inlineFile = {id: file.id, noteId: note.id, card, view};
+    void view.open(owner, file, false);
+  });
+  toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
+  const expand = button("Open editor", () => void run(() => openFile(owner, file, note.id)));
+  const save = button("Download", () => void run(() => download(`/notes/${owner}/files/${file.id}`, file.name)));
+  const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
+  remove.className = "note-file-remove";
+  remove.hidden = owner !== note.id;
+  row.append(toggle, expand, save, remove);
+  card.append(row);
+  return card;
+}
+
+function renderInlineFiles() {
   const section = $("note-inline-files"), list = $("inline-file-list");
   const note = state.note;
   const files = !note || note.trashed || note.locked || state.trash || !state.unlocked ? [] :
-    note.attachments.filter(file => !file.trashed && fileType(file.name) !== "mindmap" && fileType(file.name) !== "canvas");
-  if (inlineFile && (inlineFile.noteId !== note?.id || !files.some(file => file.id === inlineFile.id))) closeInlineFile();
-  section.hidden = !files.length;
-  $("inline-file-count").textContent = String(files.length);
-  const existing = Array.from(list.children);
-  if (!openId && list.dataset.noteId === (note?.id || "") && existing.length === files.length &&
-      existing.every((card, index) => card.dataset.fileId === files[index].id &&
-        card.dataset.fileName === files[index].name &&
-        (card.querySelector(".note-file-toggle").getAttribute("aria-expanded") === "true") === (inlineFile?.id === files[index].id))) return;
-  list.dataset.noteId = note?.id || "";
-  const cards = files.map(file => {
-    if (inlineFile?.id === file.id) return inlineFile.card;
-    const card = document.createElement("article");
-    card.className = "note-file-card";
-    card.dataset.fileId = file.id;
-    card.dataset.fileName = file.name;
-    const row = document.createElement("div"); row.className = "note-file-row";
-    const toggle = button(file.name, () => {
-      if (inlineFile?.id === file.id) { closeInlineFile(); renderInlineFiles(); return; }
-      closeInlineFile(); renderInlineFiles(file.id);
-    });
-    toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
-    const expand = button("Open full", () => void run(() => openFile(file.noteId || note.id, file, note.id)));
-    const save = button("Download", () => void run(() => download(`/notes/${file.noteId || note.id}/files/${file.id}`, file.name)));
-    const owner = file.noteId || note.id;
-    const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
-    remove.className = "note-file-remove";
-    if (owner !== note.id) remove.hidden = true; // A referenced file belongs to another note.
-    row.append(toggle, expand, save, remove); card.append(row);
-    if (file.id === openId) {
-      toggle.setAttribute("aria-expanded", "true");
-      const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
-      heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
-      card.append(heading, tools, body);
-      const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
-      inlineFile = {id: file.id, noteId: note.id, card, view};
-      void view.open(file.noteId || note.id, file, false);
+    note.attachments.filter(file => !file.trashed && !["mindmap", "canvas"].includes(fileType(file.name)));
+  const byId = new Map(files.map(file => [file.id, file]));
+  if (inlineFile && (inlineFile.noteId !== note?.id || !byId.has(inlineFile.id) || !inlineFile.card.isConnected)) closeInlineFile();
+  const anchored = new Set();
+  if (!state.sourceMode) {
+    for (const slot of notionEditor.doc.querySelectorAll(".n-file-slot")) {
+      const file = byId.get(slot.dataset.fileId);
+      if (file) {
+        anchored.add(file.id);
+        if (slot.firstElementChild?.dataset.fileId !== file.id) slot.replaceChildren(noteFileCard(file, note));
+      } else if (slot.firstElementChild || !slot.textContent) {
+        slot.replaceChildren(document.createTextNode(`${slot.dataset.fileName} · File unavailable`));
+      }
     }
-    return card;
-  });
-  list.replaceChildren(...cards);
+  }
+  const remaining = files.filter(file => !anchored.has(file.id));
+  section.hidden = !remaining.length;
+  $("inline-file-count").textContent = String(remaining.length);
+  const existing = new Map([...list.children].map(card => [card.dataset.fileId, card]));
+  const cards = remaining.map(file => existing.get(file.id) || noteFileCard(file, note));
+  if (cards.length !== list.children.length || cards.some((card, index) => card !== list.children[index])) {
+    if (inlineFile && list.contains(inlineFile.card) && !cards.includes(inlineFile.card)) closeInlineFile();
+    list.replaceChildren(...cards);
+  }
 }
 
 function createInlineMindView(file, noteId) {
@@ -1436,6 +1463,7 @@ function setSourceMode(source) {
   $("font-size-select").disabled = source || Boolean(state.note?.trashed || state.note?.locked);
   for (const control of document.querySelectorAll('[data-note-format]')) control.disabled = $("font-size-select").disabled;
   if (!source) notionEditor.setValue($("body").value, Boolean(state.note?.trashed || state.note?.locked));
+  renderInlineFiles();
 }
 
 function notePrefix() {
@@ -1746,7 +1774,8 @@ async function flushNote() {
 async function flush() {
   if (!await flushNote()) return false;
   try {
-    await Promise.all([viewer.active?.markup?.flush(), ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
+    await Promise.all([viewer.active?.markup?.flush(), viewer.active?.edit?.pending,
+      ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
     return true;
   } catch (error) {
     if (state.unlocked) status(error.message, true);
@@ -1948,7 +1977,7 @@ async function openAgentModal() {
   const cfg = await request("/agent/config");
   updateAgentModalUI(cfg);
   $("agent-dialog").showModal();
-  await refreshAgentProposals();
+  await Promise.all([refreshAgentProposals(), refreshMemoryBank()]);
 }
 
 function updateAgentModalUI(cfg) {
@@ -1960,6 +1989,8 @@ function updateAgentModalUI(cfg) {
   $("agent-key").type = "password";
   $("agent-key-show").textContent = "Show key";
   $("agent-url").value = cfg.url;
+  $("agent-private-address").hidden = !cfg.privateMcpUrl;
+  $("agent-private-url").value = cfg.privateMcpUrl || "";
   $("agent-key").value = cfg.key;
   $("agent-python-snippet").textContent =
 `import urllib.request, urllib.parse, json
@@ -1984,6 +2015,45 @@ def get_brain_context(query: str, max_chars: int = 10000) -> str:
   }, null, 2);
 }
 
+let memoryBankSequence = 0;
+async function refreshMemoryBank(change) {
+  const sequence = ++memoryBankSequence;
+  const query = new URLSearchParams({q: $("memory-recall").value});
+  const {facts, brief} = await request("/memory?" + query, change ? {body: change} : undefined);
+  if (!$("agent-dialog").open || sequence !== memoryBankSequence) return;
+  const render = (fact, canRemove) => {
+    const row = document.createElement("li");
+    row.append(document.createTextNode(fact.text));
+    if (fact.noteId) row.append(button(fact.noteTitle || "Open source note", () => {
+      $("agent-dialog").close();
+      void run(() => openNote(fact.noteId, false, "note"));
+    }));
+    if (canRemove) row.append(button("Remove fact", () => {
+      if (window.confirm("Remove this fact from shared memory?")) {
+        void run(() => refreshMemoryBank({action: "forget", id: fact.id}));
+      }
+    }));
+    return row;
+  };
+  $("memory-results").replaceChildren(...facts.map(fact => render(fact, true)));
+  $("memory-brief-heading").hidden = $("memory-brief").hidden = !brief.date;
+  $("memory-brief-heading").textContent = brief.date ? `Nightly brief · ${brief.date}` : "";
+  $("memory-brief").replaceChildren(...brief.facts.map(fact => render(fact, false)));
+}
+$("memory-fact-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const input = $("memory-fact");
+  void run(async () => {
+    await refreshMemoryBank({text: input.value});
+    input.value = "";
+  });
+});
+let memoryLookup;
+$("memory-recall").addEventListener("input", () => {
+  clearTimeout(memoryLookup);
+  memoryLookup = setTimeout(() => void run(() => refreshMemoryBank()), 120);
+});
+
 async function refreshAgentProposals() {
   const panel = $("agent-review");
   const message = $("agent-review-status");
@@ -1994,7 +2064,8 @@ async function refreshAgentProposals() {
   for (const proposal of proposals) {
     const section = document.createElement("section");
     const title = document.createElement("h3");
-    title.textContent = (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
+    title.textContent = proposal.action === "memory" ? "Save memory fact" :
+      (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
     const content = document.createElement("pre");
     content.textContent = (proposal.tags?.length ? proposal.tags.map(tag => "#" + tag).join(" ") + "\n\n" : "")
       + proposal.text;
@@ -2005,9 +2076,11 @@ async function refreshAgentProposals() {
         renderEditor(await request(`/notes/${result.note.id}`));
       }
       if (result.note) await refresh();
+      if (result.fact) await refreshMemoryBank();
       await refreshAgentProposals();
     };
     for (const [label, decision] of [["Reject", "reject"], ["Approve", "approve"]]) {
+      if (proposal.unavailable && decision === "approve") continue;
       const control = button(label, () => void (async () => {
         control.disabled = true;
         try { await process(decision); }
@@ -2039,6 +2112,11 @@ $("agent-rotate").addEventListener("click", () => void run(async () => {
   await refreshAgentProposals();
 }));
 $("agent-dialog").addEventListener("close", () => {
+  clearTimeout(memoryLookup);
+  ++memoryBankSequence;
+  $("memory-results").replaceChildren();
+  $("memory-brief").replaceChildren();
+  $("memory-recall").value = $("memory-fact").value = "";
   $("agent-key").type = "password";
   $("agent-key").value = "";
   $("agent-key-show").textContent = "Show key";
@@ -2371,14 +2449,36 @@ async function importFolder(files) {
   }
 }
 
-async function attachFiles(files, {embedImages = false} = {}) {
+function captureAttachmentPoint(event = null) {
+  if (state.sourceMode) return {offset: $("body").selectionStart};
+  const doc = notionEditor.doc;
+  let range = null;
+  if (event) {
+    const at = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+    if (at && doc.contains(at.offsetNode)) {
+      range = document.createRange();
+      range.setStart(at.offsetNode, at.offset);
+    } else {
+      range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    }
+  } else {
+    const selection = window.getSelection();
+    if (selection?.rangeCount) range = selection.getRangeAt(0).cloneRange();
+  }
+  if (range && doc.contains(range.endContainer)) {
+    range.collapse(false);
+    return {range};
+  }
+  return {};
+}
+
+async function attachFiles(files, placement = null) {
   if (!files.length || state.upload || !state.unlocked) return;
   const large = files.find(file => file.size > MAX_ATTACHMENT);
   if (large) throw new Error(`“${large.name}” exceeds the 64 MiB attachment limit.`);
   const controller = new AbortController();
   const session = state.session;
-  let attached = 0, target = null, toOpen = null;
-  const embeddedLines = [];
+  let attached = 0, target = null, lastBlock = null;
   state.upload = controller;
   updatePickers();
   try {
@@ -2392,24 +2492,27 @@ async function attachFiles(files, {embedImages = false} = {}) {
       const res = await request(`/notes/${target}/files?${new URLSearchParams({name: file.name})}`, {file, signal: controller.signal});
       if (!state.unlocked || state.session !== session) return;
       attached++;
-      if (state.note?.id === target && !state.note.attachments.some(item => item.id === res.id)) {
-        state.note.attachments.push(res);
-      }
-      // Show the first document (PDF, Word, Excel, PowerPoint...) right away instead of only listing it.
-      if (!toOpen && OPEN_ON_UPLOAD.has(fileType(res.name)) && !(embedImages && fileType(res.name) === "image")) toOpen = res;
-      if (embedImages && /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name)) {
-        const alt = res.name.replace(/[\[\]]/g, "");
-        embeddedLines.push(`![${alt}](attachment:${res.id})`);
+      if (state.note?.id !== target || state.note.attachments.some(item => item.id === res.id)) continue;
+      state.note.attachments.push(res);
+      if (!placement || ["mindmap", "canvas"].includes(fileType(res.name))) continue;
+      const label = res.name.replaceAll("[", "［").replaceAll("]", "］");
+      const image = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name);
+      const line = `${image ? "!" : ""}[${label}](attachment:${res.id})`;
+      if (state.sourceMode) {
+        const input = $("body");
+        const offset = Math.min(input.value.length, placement.offset ?? input.value.length);
+        const before = input.value.slice(0, offset).trimEnd();
+        const after = input.value.slice(offset).trimStart();
+        input.value = [before, line, after].filter(Boolean).join("\n\n");
+        placement.offset = before.length ? before.length + 2 + line.length : line.length;
+        input.setSelectionRange(placement.offset, placement.offset);
+        scheduleSave();
+      } else {
+        lastBlock = notionEditor.insertAttachment(line, placement.range, lastBlock);
       }
     }
-    if (embeddedLines.length && state.note?.id === target && !state.note.trashed) {
-      const current = $("body").value;
-      const next = current ? `${current.trimEnd()}\n\n${embeddedLines.join("\n\n")}` : embeddedLines.join("\n\n");
-      $("body").value = next;
-      if (!state.sourceMode) notionEditor.setValue(next, false);
-      scheduleSave();
-    }
-    status(embeddedLines.length ? "Image inserted into note." : "Files attached.");
+    if (placement && !await flushNote()) throw new Error("The files are attached. Save their placement again before closing the note.");
+    status("Files attached.");
   } catch (error) {
     if (attached && state.session === session) {
       throw new Error(`${attached} of ${files.length} files attached. ${error.message}`);
@@ -2424,12 +2527,7 @@ async function attachFiles(files, {embedImages = false} = {}) {
       if (state.library === "files") await run(refreshFiles);
     }
   }
-  if (toOpen && state.unlocked && state.session === session && state.note?.id === target) {
-    closeInlineFile(); renderInlineFiles(toOpen.id);
-    $("note-inline-files").scrollIntoView({block: "nearest"});
-  }
 }
-const OPEN_ON_UPLOAD = new Set(["pdf", "office", "image", "media", "text"]);
 
 // Prevent browser from navigating away when dropping OS files anywhere on the window
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -2448,7 +2546,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("drop", e => { if (isOsFileDrag(e)) { e.preventDefault(); clearDropHint(); } });
   window.addEventListener("dragend", clearDropHint);
 
-  const bindFileDropZone = (element, {embedImages = false} = {}) => {
+  const bindFileDropZone = (element, inline = false) => {
     if (!element) return;
     let depth = 0;
     element.addEventListener("dragenter", e => {
@@ -2483,18 +2581,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const folders = await droppedFolders(entries);
           for (const files of folders) await importFolder(files);
         });
-      } else if (dropped.length) void run(() => attachFiles(dropped, {embedImages}));
+      } else if (dropped.length) {
+        const placement = inline ? captureAttachmentPoint(e) : null;
+        void run(() => attachFiles(dropped, placement));
+      }
     });
   };
-  bindFileDropZone($("reading-panel"), {embedImages: true});
-  bindFileDropZone(document.querySelector("aside.editor"), {embedImages: false});
-  bindFileDropZone(document.querySelector("aside.library"), {embedImages: false});
+  bindFileDropZone($("reading-panel"), true);
+  bindFileDropZone(document.querySelector("aside.editor"));
+  bindFileDropZone(document.querySelector("aside.library"));
   $("reading-panel")?.addEventListener("paste", e => {
     if (!state.unlocked || !state.note || state.note.trashed) return;
     const imgFiles = Array.from(e.clipboardData?.files || []).filter(f => /^image\//i.test(f.type));
     if (!imgFiles.length) return;
     e.preventDefault();
-    void run(() => attachFiles(imgFiles, {embedImages: true}));
+    const placement = captureAttachmentPoint();
+    void run(() => attachFiles(imgFiles, placement));
   });
 }
 
@@ -2814,7 +2916,14 @@ $("cycle-cover").addEventListener("click", () => {
   dialog.showModal();
 });
 $("close-cover-dialog").addEventListener("click", () => $("note-cover-dialog").close());
-$("note-add-attachment").addEventListener("click", () => $("attachment-file").click());
+let attachmentPlacement = null;
+$("note-add-attachment").addEventListener("pointerdown", () => {
+  attachmentPlacement = captureAttachmentPoint();
+});
+$("note-add-attachment").addEventListener("click", event => {
+  if (event.detail === 0 || !attachmentPlacement) attachmentPlacement = captureAttachmentPoint();
+  $("attachment-file").click();
+});
 function applyNoteWidth(wide) {
   $("reading-panel").classList.toggle("note-wide", wide);
   $("note-width").setAttribute("aria-pressed", String(wide));
@@ -3406,9 +3515,12 @@ $("import-files").addEventListener("change", () => {
 for (const id of ["attachment-file", "library-file-input"]) {
   $(id).addEventListener("change", () => {
     const files = Array.from($(id).files); $(id).value = "";
-    void run(() => attachFiles(files));
+    const placement = id === "attachment-file" ? attachmentPlacement : null;
+    attachmentPlacement = null;
+    void run(() => attachFiles(files, placement));
   });
 }
+$("attachment-file").addEventListener("cancel", () => { attachmentPlacement = null; });
 
 // Both close controls flush the captured viewer before releasing its resources.
 async function closeFileTab() {
@@ -3442,7 +3554,9 @@ async function closeFileTab() {
 $("viewer-close").addEventListener("click", () => void run(closeFileTab));
 $("tab-file-close").addEventListener("click", () => void run(closeFileTab));
 $("note-attachments").addEventListener("click", () => {
-  if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
+  const first = notionEditor.doc.querySelector(".n-file-slot .note-file-card");
+  if (first && !state.sourceMode) first.scrollIntoView({block: "center", behavior: "smooth"});
+  else if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
   else { setInspector(true); $("files").focus({preventScroll: true}); }
 });
 $("viewer-trash").addEventListener("click", () => {
@@ -4097,6 +4211,15 @@ function applySpellcheck(on) {
   try { localStorage.setItem(SPELL_KEY, on ? "1" : "0"); } catch { /* private mode */ }
 }
 $("spell-toggle").addEventListener("click", () => applySpellcheck($("spell-toggle").getAttribute("aria-checked") !== "true"));
+const spellingLanguage = $("spell-language");
+const SPELL_LANGUAGE_KEY = "memorymap-spell-language";
+try { spellingLanguage.value = localStorage.getItem(SPELL_LANGUAGE_KEY) || "auto"; } catch { /* private mode */ }
+spellingLanguage.value ||= "auto";
+spelling.setLanguage(spellingLanguage.value);
+spellingLanguage.addEventListener("change", () => {
+  spelling.setLanguage(spellingLanguage.value);
+  try { localStorage.setItem(SPELL_LANGUAGE_KEY, spellingLanguage.value); } catch { /* private mode */ }
+});
 applySpellcheck(spellSaved);
 
 // v31: One-Time Recovery Key & Per-Note Password Lock

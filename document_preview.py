@@ -28,6 +28,23 @@ OFFICE_FORMATS = {
 }
 
 
+def validate_document_replacement(name: str, data: bytes) -> None:
+    suffix = Path(name).suffix.lower()
+    if suffix == ".pdf" and not re.search(br"%PDF-[0-9]+\.[0-9]+", data[:1024]):
+        raise VaultError("The edited file does not contain a valid PDF header.", 415)
+    if suffix in OFFICE_FORMATS:
+        required = {
+            "word": "word/document.xml", "slides": "ppt/presentation.xml",
+            "sheets": "xl/workbook.xml", "odf": "content.xml",
+        }[OFFICE_FORMATS[suffix]]
+        try:
+            with ZipFile(io.BytesIO(data)) as package:
+                if required not in package.namelist():
+                    raise VaultError("The edited file does not match the original document format.", 415)
+        except BadZipFile as error:
+            raise VaultError("The edited file is not a valid Office or OpenDocument package.", 415) from error
+
+
 def xml_member(archive: ZipFile, name: str) -> ElementTree.Element:
     try:
         member = archive.getinfo(name)
