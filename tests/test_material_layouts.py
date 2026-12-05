@@ -135,6 +135,7 @@ class MaterialLayoutTests(unittest.TestCase):
             one, two = vault.create_notes([{"title": "One", "body": "Before"}, {"title": "Two", "body": "Before"}])
             path = root / "Obsidian Vault"
             path.mkdir()
+            path = path.resolve()
             (path / "MOC-Reference.md").write_text("External file")
             markdown_mirror.set_config(vault, str(path), True)
             markdown_mirror.sync_mirror(vault)
