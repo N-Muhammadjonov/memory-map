@@ -4,12 +4,15 @@ from __future__ import annotations
 import base64
 import ctypes
 import io
+import json
 import math
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from pathlib import Path
 from threading import RLock
 
 from vault import MAX_ATTACHMENT, VaultError
+from pdf_ocr import recognized_lines
 
 MAX_RUNS = 1000
 MAX_PREVIEW_BYTES = 16 * 1024 * 1024
@@ -69,8 +72,25 @@ def page_text(page, raw):
     return records
 
 
-def pdf_editor_page(data, number):
+def page_background(pdf, document, number):
+    output = io.BytesIO()
+    with pdf.PdfDocument.new() as background:
+        background.import_pages(document, [number - 1])
+        background.save(output)
+    if output.tell() > MAX_PREVIEW_BYTES:
+        raise VaultError("This PDF page is too large for inline editing.", 413)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def pdf_editor_page(data, number, *, scan=False):
     with open_page(data, number) as (pdf, raw, document, page):
+        if scan:
+            obj, image, lines = scan_page(raw, page)
+            if not lines:
+                return {"runs": []}
+            clear_scanned_lines(pdf, page, obj, image, lines.values())
+            return {"runs": [item[2] for item in lines.values()], "recognition": recognition_id(lines),
+                    "background": page_background(pdf, document, number)}
         records = page_text(page, raw)
         if not records:
             return {"runs": []}
@@ -78,14 +98,88 @@ def pdf_editor_page(data, number):
             page.remove_obj(obj)
             obj.close()
         page.gen_content()
-        output = io.BytesIO()
-        with pdf.PdfDocument.new() as background:
-            background.import_pages(document, [number - 1])
-            background.save(output)
-        if output.tell() > MAX_PREVIEW_BYTES:
-            raise VaultError("This PDF page is too large for inline editing.", 413)
         return {"runs": [record for _, record in records.values()],
-                "background": base64.b64encode(output.getvalue()).decode("ascii")}
+                "background": page_background(pdf, document, number)}
+
+
+def overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def scan_page(raw, page):
+    try:
+        from PIL import Image  # noqa: F401 - needed by the PDFium bitmap bridge
+    except ImportError as error:
+        raise VaultError("Scan recognition is available in the desktop app.", 415) from error
+    scans = []
+    page_bounds = page.get_bbox()
+    area = (page_bounds[2] - page_bounds[0]) * (page_bounds[3] - page_bounds[1])
+    for obj in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], max_depth=1):
+        matrix = obj.get_matrix()
+        if (matrix.a > 0 and matrix.d > 0 and abs(matrix.b) < .001 and abs(matrix.c) < .001
+                and matrix.a * matrix.d >= .6 * area):
+            scans.append((obj, matrix))
+    if len(scans) != 1:
+        raise VaultError("This page needs one flat scanned image for text recognition.", 415)
+    obj, matrix = scans[0]
+    meta = obj.get_metadata()
+    if not 0 < meta.width * meta.height <= 25_000_000:
+        raise VaultError("This scan is too large for in-place OCR.", 413)
+    with closing(obj.get_bitmap()) as bitmap:
+        picture = bitmap.to_pil()
+        if picture.mode == "RGBA" and picture.getextrema()[3] != (255, 255):
+            raise VaultError("Scans with a transparent background cannot be edited in place.", 415)
+        image = picture.convert("RGB")
+    sx, sy = matrix.a / image.width, matrix.d / image.height
+
+    def pdf_box(rect):
+        left, top, right, bottom = rect
+        return (matrix.e + left * sx, matrix.f + matrix.d - bottom * sy,
+                matrix.e + right * sx, matrix.f + matrix.d - top * sy)
+
+    occupied = [record["box"] for _, record in page_text(page, raw).values()]
+    lines = {}
+    for index, (text, rect, paper, ink) in enumerate(recognized_lines(image)):
+        box = pdf_box(rect)
+        if index >= MAX_RUNS:
+            raise VaultError("The scan contains too many recognized lines.", 413)
+        if (not all(bound - 1 <= point <= upper + 1 for point, bound, upper in zip(box, page_bounds[:2] * 2, page_bounds[2:] * 2))
+                or any(overlaps(box, other) for other in occupied)):
+            continue
+        left, bottom, right, top = pdf_box(ink)
+        size = max(6, min(96, (top - bottom) / .75))
+        color = "#111111" if sum(paper) >= 380 else "#ffffff"
+        lines[index] = (rect, paper, {"id": index, "text": text, "box": box, "x": left,
+                                       "baseline": bottom + size * .08, "size": size, "color": color})
+        occupied.append(box)
+    return obj, image, lines
+
+
+def recognition_id(lines):
+    return sha256(json.dumps(lines, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def clear_scanned_lines(pdf, page, obj, image, lines):
+    for rect, color, _ in lines:
+        image.paste(color, rect)
+    with closing(pdf.PdfBitmap.from_pil(image)) as bitmap:
+        obj.set_bitmap(bitmap, [page])
+    page.gen_content()
+
+
+def remove_hidden_scan_text(raw, page, regions):
+    for obj in list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_TEXT], max_depth=1)):
+        if raw.FPDFTextObj_GetTextRenderMode(obj) != raw.FPDF_TEXTRENDERMODE_INVISIBLE:
+            continue
+        box = obj.get_bounds()
+        for region in regions:
+            if not overlaps(box, region):
+                continue
+            if not (region[0] <= box[0] <= box[2] <= region[2] and region[1] <= box[1] <= box[3] <= region[3]):
+                raise VaultError("An existing OCR text layer crosses this line. This scan needs a PDF editor that can rebuild the whole text layer.", 415)
+            page.remove_obj(obj)
+            obj.close()
+            break
 
 
 def pdf_text_segments(value):
@@ -136,8 +230,8 @@ def build_text(raw, document, page, original, scripts, fonts):
         if not item["text"]:
             continue
         size = item.get("size") or original["size"]
-        bold = item.get("bold", original["bold"])
-        italic = item.get("italic", original["italic"])
+        bold = item.get("bold", original.get("bold", False))
+        italic = item.get("italic", original.get("italic", False))
         font = marked_font(raw, document, fonts, bold, italic)
         text = raw.FPDFPageObj_CreateTextObj(document, font, size)
         if not text:
@@ -170,23 +264,36 @@ def build_text(raw, document, page, original, scripts, fonts):
                 raw.FPDFPageObj_Destroy(text)
 
 
-def edit_pdf_content(data, number, changes):
+def edit_pdf_content(data, number, changes, *, scan=False, recognition=None):
     if not isinstance(changes, list) or not 0 < len(changes) <= MAX_RUNS:
         raise VaultError("Select PDF text to edit.")
-    with open_page(data, number) as (_, raw, document, page):
-        records = page_text(page, raw)
+    with open_page(data, number) as (pdf, raw, document, page):
+        if scan:
+            obj, image, lines = scan_page(raw, page)
+            if recognition != recognition_id(lines):
+                raise VaultError("The OCR results changed. Recognize this page again before saving.", 409)
+            records = {key: (None, values[2]) for key, values in lines.items()}
+        else:
+            records = page_text(page, raw)
         fonts = {}
         seen = set()
+        edits = []
         try:
             for change in changes:
                 index = change.get("id") if isinstance(change, dict) else None
                 if type(index) is not int or index not in records or index in seen:
                     raise VaultError("This PDF text could not be identified. Reopen the page.", 409)
                 seen.add(index)
-                obj, original = records[index]
+                text_object, original = records[index]
                 segments = pdf_text_segments(change.get("runs"))
-                page.remove_obj(obj)
-                obj.close()
+                edits.append((text_object, original, segments))
+            if scan:
+                remove_hidden_scan_text(raw, page, [lines[index][2]["box"] for index in seen])
+                clear_scanned_lines(pdf, page, obj, image, (lines[index] for index in seen))
+            for text_object, original, segments in edits:
+                if text_object is not None:
+                    page.remove_obj(text_object)
+                    text_object.close()
                 build_text(raw, document, page, original, segments, fonts)
             page.gen_content()
             output = io.BytesIO()

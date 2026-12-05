@@ -321,6 +321,7 @@ export class FileViewer {
       if (suffix) filePicker.accept = "." + suffix;
       const editPage = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
       const editPdfText = el("button", "Edit PDF text");
+      const recognizePdf = el("button", "Recognize scan");
       const savePage = el("button", "Save changes");
       const cancelPage = el("button", "Cancel");
       const alternatives = el("details");
@@ -332,7 +333,7 @@ export class FileViewer {
       const save = el("button", "Save edits to vault");
       alternatives.append(more, actions);
       actions.append(open, save, upload);
-      const controls = [editPage, editPdfText, savePage, cancelPage, open, save, upload];
+      const controls = [editPage, editPdfText, recognizePdf, savePage, cancelPage, open, save, upload];
       const supportsEditing = suffix === "docx" || suffix === "pdf" || TEXT.has(suffix);
       for (const control of controls) control.type = "button";
       savePage.className = "primary";
@@ -341,8 +342,8 @@ export class FileViewer {
 
       const updateControls = () => {
         editPage.hidden = !supportsEditing || Boolean(edit.draft);
-        editPdfText.hidden = suffix !== "pdf" || Boolean(edit.draft);
-        editPage.disabled = editPdfText.disabled = !session.ready || Boolean(edit.pending);
+        editPdfText.hidden = recognizePdf.hidden = suffix !== "pdf" || Boolean(edit.draft);
+        editPage.disabled = editPdfText.disabled = recognizePdf.disabled = !session.ready || Boolean(edit.pending);
         savePage.hidden = cancelPage.hidden = !edit.draft;
         alternatives.hidden = Boolean(edit.draft);
       };
@@ -396,6 +397,14 @@ export class FileViewer {
         await this.editPdfContent(session);
         if (edit.draft && session.markup) session.markup.open.hidden = true;
       });
+      click(recognizePdf, async () => {
+        message.textContent = "Recognizing this page on your device…";
+        await session.markup?.flush();
+        session.markup?.setMode(null);
+        await this.editPdfContent(session, true);
+        if (edit.draft && session.markup) session.markup.open.hidden = true;
+        if (edit.draft) message.textContent = "Review the recognized text before saving.";
+      });
       if (suffix === "docx") this.container.addEventListener("click", event => {
         const paragraph = event.target.closest("[data-word-editable]");
         if (!paragraph || !session.ready || edit.draft || session.markup?.mode || !getSelection()?.isCollapsed) return;
@@ -440,7 +449,7 @@ export class FileViewer {
         })?.catch(() => {});
       });
       updateControls();
-      this.editHost.replaceChildren(editPage, editPdfText, savePage, cancelPage, alternatives, filePicker, message);
+      this.editHost.replaceChildren(editPage, editPdfText, recognizePdf, savePage, cancelPage, alternatives, filePicker, message);
     } catch (error) {
       if (this.active === session) {
         message.textContent = error.message;
@@ -548,15 +557,16 @@ export class FileViewer {
     };
   }
 
-  async editPdfContent(session) {
+  async editPdfContent(session, scan = false) {
     if (!session.pdfPage || !session.pdf) throw new Error("Open the PDF page before editing it.");
     const pageNumber = session.pageNumber;
-    const url = session.path + "?view=pdf-content&page=" + pageNumber;
+    const url = session.path + "?view=pdf-content&page=" + pageNumber + (scan ? "&mode=ocr" : "");
     const {signal} = session.abort;
-    const {runs, checksum, background} = await this.request(url, {signal});
+    const {runs, checksum, background, recognition} = await this.request(url, {signal});
     if (this.active !== session || pageNumber !== session.pageNumber) return;
     if (checksum !== session.edit.checksum) throw new Error("The PDF changed. Reopen it before editing.");
-    if (!runs.length) throw new Error("This page has no editable PDF text. Open it in a desktop PDF editor to work with scans or embedded content.");
+    if (!runs.length) throw new Error(scan ? "No editable lines were recognized on this page." :
+      "This page has no editable PDF text. Choose Recognize scan for an image-only page.");
     const {stage, viewport} = session.pdfPage;
     const task = session.pdf.getDocument({
       data: Uint8Array.from(atob(background), char => char.charCodeAt(0)),
@@ -584,7 +594,7 @@ export class FileViewer {
     surface.spellcheck = false;
     surface.setAttribute("autocorrect", "off");
     surface.setAttribute("role", "textbox");
-    surface.setAttribute("aria-label", "PDF page text");
+    surface.setAttribute("aria-label", scan ? "Recognized PDF page text" : "PDF page text");
     surface.setAttribute("aria-multiline", "true");
     const originals = new Map();
     for (const run of runs) {
@@ -626,7 +636,7 @@ export class FileViewer {
           return JSON.stringify(parts) === JSON.stringify(baseline) ? [] : [{id, runs: parts}];
         });
         if (!changes.length) return null;
-        const result = await this.request(url, {body: {checksum, runs: changes}, signal});
+        const result = await this.request(url, {body: {checksum, runs: changes, recognition}, signal});
         updated = result.changed;
         return result;
       },
@@ -788,15 +798,19 @@ export class FileViewer {
     await change(session.pageNumber);
   }
 
-  previewTable(rows, wordRows, session) {
+  previewTable(rows, wordRows, session, spans) {
     const table = el("table");
     const body = el("tbody");
     for (const [index, row] of rows.entries()) {
       const line = el("tr");
       line.append(...row.map((value, column) => {
         const cell = el("td");
+        const size = spans?.[index]?.[column];
+        if (size?.rowSpan > 1) cell.rowSpan = size.rowSpan;
+        if (size?.colSpan > 1) cell.colSpan = size.colSpan;
         const paragraphs = wordRows?.[index]?.[column];
-        if (paragraphs?.length) cell.append(...paragraphs.map(block => this.officeParagraph(block, session)));
+        if (paragraphs?.length) cell.append(...paragraphs.map(block => block.rows
+          ? this.previewTable(block.rows, block.cells, session, block.spans) : this.officeParagraph(block, session)));
         else cell.textContent = value;
         return cell;
       }));
@@ -808,6 +822,16 @@ export class FileViewer {
 
   officeParagraph(block, session) {
     const paragraph = el(block.level ? "h" + Math.min(block.level, 6) : "p", block.text || "");
+    const layout = block.layout || {};
+    if (layout.align) paragraph.style.textAlign = layout.align;
+    if (layout.rtl) paragraph.dir = "rtl";
+    if (layout.line) paragraph.style.lineHeight = String(layout.line);
+    if (layout.linePt) paragraph.style.lineHeight = layout.linePt + "pt";
+    if (layout.pageBreak) paragraph.classList.add("word-page-break");
+    for (const [property, value] of Object.entries({marginTop: layout.before, marginBottom: layout.after,
+      marginLeft: layout.left, marginRight: layout.right, textIndent: layout.first ?? (layout.hanging && -layout.hanging)})) {
+      if (Number.isFinite(value)) paragraph.style[property] = value + "pt";
+    }
     if (Number.isInteger(block.wordId)) {
       paragraph.dataset.wordId = block.wordId;
       if (block.runs) {
@@ -838,15 +862,23 @@ export class FileViewer {
       const section = pages[page - 1];
       const article = el("article");
       article.className = "markup-document";
-      if (extension(session.file.name) === "docx") article.classList.add("word-page");
+      if (extension(session.file.name) === "docx") {
+        article.classList.add("word-page");
+        const paper = section.layout || {};
+        if (paper.width) article.style.inlineSize = `min(100%, ${paper.width}pt)`;
+        if (paper.height) article.style.minBlockSize = paper.height + "pt";
+        for (const side of ["top", "right", "bottom", "left"]) {
+          if (Number.isFinite(paper[side])) article.style.setProperty(`--word-${side}`, paper[side] + "pt");
+        }
+      }
       const tables = [section.rows, ...(section.blocks || []).map(block => block.rows)].filter(Boolean);
       const columns = Math.max(0, ...tables.flatMap(rows => rows.map(row => row.length)));
-      if (columns > 6) article.style.inlineSize = Math.min(3400, columns * 110) + "px";
+      if (columns > 6 && !section.layout?.width) article.style.inlineSize = Math.min(3400, columns * 110) + "px";
       if (section.title) article.append(el("h3", section.title));
       const images = [];
       if (section.blocks) {
         for (const block of section.blocks) {
-          if (block.rows) article.append(this.previewTable(block.rows, block.cells, session));
+          if (block.rows) article.append(this.previewTable(block.rows, block.cells, session, block.spans));
           else if (block.image) {
             const figure = el("img");
             figure.alt = "Image from the document";
@@ -863,8 +895,15 @@ export class FileViewer {
       } else {
         article.append(el("pre", section.text || "No text found."));
       }
+      if (article.classList.contains("word-page")) {
+        for (const image of article.querySelectorAll(".word-inline-object img")) images.push(this.decodeImage(image).catch(() => {}));
+      }
       await Promise.all(images);
-      if (this.active === session) await this.annotate(session, page, article, "markup-fixed");
+      if (this.active === session) {
+        const mounted = this.annotate(session, page, article, "markup-fixed");
+        if (section.layout?.width && session.markup.stage) session.markup.stage.style.inlineSize = `min(${section.layout.width}pt, 100%)`;
+        await mounted;
+      }
     });
   }
 

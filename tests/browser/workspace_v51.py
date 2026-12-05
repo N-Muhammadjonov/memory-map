@@ -2,11 +2,17 @@
 import os
 import re
 import json
+import shutil
+import sys
 from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile
 from playwright.sync_api import expect, sync_playwright
 from layout_v23 import boot
 from inline_format_v45 import make_note, select_chars, PASSWORD
+
+sys.path[:0] = [str(parent) for parent in Path(__file__).resolve().parents[1:3]]
+from test_material_layouts import complex_docx, scanned_pdf
 
 
 def spelling_marks(page):
@@ -154,6 +160,49 @@ def check_editable_documents(page):
         page.click('#toggle-sidebar')
     page.locator('#notes').get_by_role('button', name='Editable materials', exact=True).click()
     expect(page.locator('.notion-doc .n-file-slot')).to_have_count(2)
+
+
+def check_complex_materials(page):
+    make_note(page, "Layout and scans", "Edit these materials in this note.")
+    docx = attach_in_note(page, "layout.docx", complex_docx())
+    docx.locator(".note-file-toggle").click()
+    expect(docx.locator(".word-inline-object img")).to_be_visible()
+    expect(docx.locator('td[rowspan="2"][colspan="2"]')).to_contain_text("Merged heading")
+    docx.locator(".word-linked-text").click()
+    expect(docx.get_by_label("Word document")).to_be_visible()
+    page.evaluate("""() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('.word-linked-text'));
+      const selection = getSelection();
+      selection.removeAllRanges(); selection.addRange(range);
+    }""")
+    page.click('[data-note-format=bold]')
+    docx.get_by_role("button", name="Save changes", exact=True).click()
+    expect(docx.locator(".edit-status")).to_have_text("Saved")
+    expect(docx.locator(".word-inline-object img")).to_be_visible()
+    expect(docx.locator(".word-linked-text")).to_contain_text("Read the source")
+    if not (sys.platform == "darwin" or shutil.which("tesseract")):
+        return
+    scan = attach_in_note(page, "scan.pdf", scanned_pdf())
+    scan.locator(".note-file-toggle").click()
+    expect(scan.locator('canvas[aria-label="PDF, page 1"]')).to_be_visible()
+    scan.get_by_role("button", name="Recognize scan").click()
+    editor = scan.get_by_label("Recognized PDF page text")
+    expect(editor).to_contain_text("Memory Map scan original", timeout=20_000)
+    page.evaluate("""() => {
+      const line = document.querySelector('[data-pdf-id]');
+      const range = document.createRange(); range.selectNodeContents(line);
+      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    }""")
+    page.keyboard.insert_text("Memory Map OCR saved")
+    scan.get_by_role("button", name="Save changes", exact=True).click()
+    expect(scan.locator(".edit-status")).to_have_text("Saved", timeout=20_000)
+    with page.expect_download() as download:
+        scan.get_by_role("button", name="Download scan.pdf").click()
+    import pypdfium2 as pdfium
+    with pdfium.PdfDocument(str(download.value.path())) as pdf:
+        assert len(pdf) == 2
+        assert "Memory Map OCR saved" in pdf[0].get_textpage().get_text_range()
 
 
 def check_graph_workspace(page):
@@ -495,6 +544,7 @@ def main():
                 page.click("#toggle-sidebar")
             check_spelling_interactions(page)
             check_editable_documents(page)
+            check_complex_materials(page)
             check_graph_workspace(page)
             browser.close()
             print('PASS spelling, attachments, DOCX/PDF editing, covers, and the responsive graph workspace')

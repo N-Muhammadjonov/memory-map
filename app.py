@@ -1252,13 +1252,15 @@ class Handler(BaseHTTPRequestHandler):
                 if len(selector) != 1 or not re.fullmatch(r"[0-9]{1,6}", selector[0]):
                     raise VaultError("Invalid PDF page.")
                 number = int(selector[0])
+                scan = query.get("mode") == ["ocr"]
                 digest = sha256(content).hexdigest()
                 if not post:
-                    self.write_json({**pdf_editor_page(content, number), "checksum": digest})
+                    self.write_json({**pdf_editor_page(content, number, scan=scan), "checksum": digest})
                 else:
                     if body.get("checksum") != digest:
                         raise VaultError("The PDF changed. Reopen it before saving.", 409)
-                    updated = edit_pdf_content(content, number, body.get("runs"))
+                    updated = edit_pdf_content(content, number, body.get("runs"), scan=scan,
+                                               recognition=body.get("recognition"))
                     self.write_json(vault.replace_attachment(note_id, attachment_id, details["name"], digest, updated))
                 return
             if attachment_id and query.get("view") == ["docx-edit"]:

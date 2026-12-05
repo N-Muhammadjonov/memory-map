@@ -37,6 +37,15 @@ jobs:
       APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+      - name: Require notarization configuration for macOS release builds
+        if: runner.os == 'macOS' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          for key in APPLE_CERT_BASE64 APPLE_CERT_PASSWORD APPLE_SIGN_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              printf '::error::Missing GitHub Actions secret %s for notarized macOS distribution.\n' "$key"
+              exit 1
+            fi
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -48,7 +57,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libnss3 libgbm1 libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+          sudo apt-get install -y --no-install-recommends libnss3 libgbm1 libegl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 tesseract-ocr
       - if: matrix.name != 'MemoryMap-macos-x64'
         run: python -m pip install pyinstaller==6.22.3 -r requirements-desktop.txt
       - name: Build Intel macOS cryptography with static OpenSSL

@@ -81,18 +81,37 @@ def paragraphs(root: ElementTree.Element) -> str:
 
 
 WORD_RUN_TEXT = frozenset(("t", "tab", "br", "cr"))
+WORD_RUN_IMAGES = frozenset(("drawing", "pict"))
 WORD_MARKS = {"bold": "b", "italic": "i", "underline": "u", "strike": "strike"}
 WORD_HIGHLIGHTS = {"yellow": "yellow", "green": "green", "blue": "cyan", "pink": "magenta"}
 
 
-def word_runs(paragraph):
-    """Return editable runs only for paragraphs whose contents can be round-tripped."""
-    runs = paragraph.findall("{*}r")
-    if any(local_name(node.tag) not in {"pPr", "r"} for node in paragraph):
+def word_run_entries(paragraph):
+    entries = []
+    for child in paragraph:
+        kind = local_name(child.tag)
+        if kind == "r":
+            entries.append((child, False))
+        elif kind == "hyperlink" and len(child) and all(local_name(run.tag) == "r" for run in child):
+            entries.extend((run, True) for run in child)
+        elif kind != "pPr":
+            return None
+    return entries
+
+
+def word_runs(paragraph, *, previews=None):
+    """Return text and protected inline objects for structures we can round-trip."""
+    entries = word_run_entries(paragraph)
+    if entries is None:
         return None
     result = []
-    for index, run in enumerate(runs):
-        if any(local_name(node.tag) not in WORD_RUN_TEXT | {"rPr"} for node in run):
+    for index, (run, link) in enumerate(entries):
+        kinds = {local_name(node.tag) for node in run} - {"rPr"}
+        if kinds and kinds <= WORD_RUN_IMAGES:
+            result.append({"source": index, "text": "", "object": True,
+                           **({"images": previews(run)} if previews is not None else {})})
+            continue
+        if not kinds <= WORD_RUN_TEXT:
             return None
         if any(node.attrib for node in run.findall("{*}br")):
             return None
@@ -109,7 +128,7 @@ def word_runs(paragraph):
                         attributes[key] = next((tone for tone, name in WORD_HIGHLIGHTS.items() if value == name), None)
                     elif key in WORD_MARKS:
                         attributes[key] = value not in {"0", "false", "none", "off"}
-        result.append({"source": index, "text": paragraph_text(run), **attributes})
+        result.append({"source": index, "text": paragraph_text(run), **attributes, **({"link": True} if link else {})})
     return result
 
 
@@ -151,8 +170,56 @@ def image_blocks(archive: ZipFile, container: ElementTree.Element, targets: dict
         if len(data) != file.file_size:
             continue
         budget[0] -= len(data)
-        output.append({"image": f"data:image/{mime};base64," + base64.b64encode(data).decode("ascii")})
+        block = {"image": f"data:image/{mime};base64," + base64.b64encode(data).decode("ascii")}
+        extent = container.find(".//{*}extent")
+        width = word_value(extent, "cx", "")
+        if re.fullmatch(r"[0-9]{1,10}", width):
+            block["width"] = min(1440, int(width) / 12700)
+        output.append(block)
     return output
+
+
+def word_value(node, field, default=None):
+    return next((value for key, value in node.attrib.items() if local_name(key) == field), default) if node is not None else default
+
+
+def word_points(node, name, low, high):
+    value = word_value(node, name, "")
+    if re.fullmatch(r"-?\d{1,7}", value):
+        return min(high, max(low, int(value) / 20))
+    return None
+
+
+def word_paragraph_layout(paragraph):
+    properties = paragraph.find("{*}pPr")
+    if properties is None:
+        return {}
+    alignment = word_value(properties.find("{*}jc"), "val")
+    spacing = properties.find("{*}spacing")
+    indent = properties.find("{*}ind")
+    lines = word_points(spacing, "line", 0, 100)
+    page_break = properties.find("{*}pageBreakBefore")
+    output = {"align": {"both": "justify", "center": "center", "right": "right", "left": "left", "start": "start", "end": "end"}.get(alignment),
+              "before": word_points(spacing, "before", 0, 144), "after": word_points(spacing, "after", 0, 144),
+              "left": word_points(indent, "left", -72, 288), "right": word_points(indent, "right", -72, 288),
+              "first": word_points(indent, "firstLine", 0, 288), "hanging": word_points(indent, "hanging", 0, 144),
+              "line": lines / 12 if lines and word_value(spacing, "lineRule", "auto") == "auto" else None,
+              "linePt": lines if lines and word_value(spacing, "lineRule") in {"exact", "atLeast"} else None,
+              "pageBreak": True if page_break is not None and word_value(page_break, "val") not in {"0", "false", "off"} else None,
+              "rtl": True if properties.find("{*}bidi") is not None and word_value(properties.find("{*}bidi"), "val") not in {"0", "false", "off"} else None}
+    return {key: value for key, value in output.items() if value is not None}
+
+
+def word_sheet_layout(section):
+    if section is None:
+        return {}
+    paper = section.find("{*}pgSz")
+    margins = section.find("{*}pgMar")
+    width, height = (word_points(paper, side, 240, 1440) for side in ("w", "h"))
+    result = {"width": width, "height": height}
+    for side in ("top", "right", "bottom", "left"):
+        result[side] = word_points(margins, side, 0, 288)
+    return {key: value for key, value in result.items() if value is not None}
 
 
 def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int], detailed: bool) -> list[dict]:
@@ -172,9 +239,10 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
         block = {"text": value, "level": int(heading[1]) if heading else 0}
         if detailed:
             block["wordId"] = ids[paragraph]
-            runs = word_runs(paragraph)
+            runs = word_runs(paragraph, previews=lambda run: image_blocks(archive, run, targets, budget))
             if runs is not None and len(value) <= 12000 and sum(len(run["text"]) for run in runs) == len(value):
                 block["runs"] = runs
+            block["layout"] = word_paragraph_layout(paragraph)
             run = paragraph.find("./{*}r/{*}rPr")
             if run is not None:
                 block["bold"] = run.find("{*}b") is not None
@@ -185,46 +253,75 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
                     block["size"] = min(48, max(8, int(value) / 2))
         return block
 
+    def table_content(item, depth=0):
+        nonlocal size
+        rows, table, spans = [], [], []
+        previous = {}
+        for row in item.findall("{*}tr")[:MAX_ROWS]:
+            cells, cell_blocks, row_spans = [], [], []
+            current = {}
+            column = 0
+            for cell in row.findall("{*}tc")[:MAX_COLUMNS]:
+                props = cell.find("{*}tcPr")
+                raw_span = word_value(props.find("{*}gridSpan") if props is not None else None, "val", "1")
+                span = min(MAX_COLUMNS, max(1, int(raw_span))) if re.fullmatch(r"[0-9]{1,2}", raw_span) else 1
+                merge = props.find("{*}vMerge") if props is not None else None
+                prior = previous.get(column)
+                earlier_merge = merge is not None and word_value(merge, "val", "continue") == "continue"
+                if detailed and earlier_merge and prior and prior["colSpan"] == span and not paragraphs(cell):
+                    prior["rowSpan"] += 1
+                    current[column] = prior
+                    column += span
+                    continue
+                dims = {"colSpan": span, "rowSpan": 1}
+                if merge is not None:
+                    current[column] = dims
+                column += span
+                value = paragraphs(cell)[:min(1000, MAX_TEXT - size)]
+                cells.append(value)
+                row_spans.append(dims)
+                size += len(value) + 1
+                if detailed:
+                    remaining = len(value) + 1
+                    parts = []
+                    for entry in list(cell)[:31]:
+                        tag = local_name(entry.tag)
+                        if tag == "p":
+                            line = paragraph_text(entry)[:max(0, remaining)]
+                            parts.append(content(entry, line))
+                            remaining -= len(line) + 1
+                        elif tag == "tbl" and depth < 2 and size < MAX_TEXT:
+                            parts.append(table_content(entry, depth + 1))
+                    cell_blocks.append(parts)
+                if size >= MAX_TEXT:
+                    break
+            rows.append(cells)
+            table.append(cell_blocks)
+            spans.append(row_spans)
+            previous = current
+            if size >= MAX_TEXT:
+                break
+        return {"rows": rows, **({"cells": table, "spans": spans} if detailed else {})}
+
     for item in container:
         tag = local_name(item.tag)
         if tag == "p":
             paragraph = paragraph_text(item)[:MAX_TEXT - size]
-            blocks.append(content(item, paragraph))
-            if targets:
+            block = content(item, paragraph)
+            blocks.append(block)
+            if targets and "runs" not in block:
                 blocks.extend(image_blocks(archive, item, targets, budget))
             text.append(paragraph)
             size += len(paragraph) + 1
         elif tag == "tbl":
-            rows = []
-            table = []
-            for row in item.findall("{*}tr")[:MAX_ROWS]:
-                cells = []
-                cell_blocks = []
-                for cell in row.findall("{*}tc")[:MAX_COLUMNS]:
-                    value = paragraphs(cell)[:min(1000, MAX_TEXT - size)]
-                    cells.append(value)
-                    if detailed:
-                        remaining = min(1000, MAX_TEXT - size)
-                        parts = []
-                        for paragraph in cell.findall("{*}p")[:30]:
-                            if remaining <= 0:
-                                break
-                            line = paragraph_text(paragraph)[:remaining]
-                            parts.append(content(paragraph, line))
-                            remaining -= len(line) + 1
-                        cell_blocks.append(parts)
-                    size += len(value) + 1
-                    if size >= MAX_TEXT:
-                        break
-                rows.append(cells)
-                table.append(cell_blocks)
-                text.append(" | ".join(cells))
-                if size >= MAX_TEXT:
-                    break
-            blocks.append({"rows": rows, **({"cells": table} if detailed else {})})
+            block = table_content(item)
+            blocks.append(block)
+            text.extend(" | ".join(row) for row in block["rows"])
         if size >= MAX_TEXT or len(blocks) >= 2500:
             break
     result = {"text": "\n".join(text)}
+    if detailed:
+        result["layout"] = word_sheet_layout(container.find("{*}sectPr"))
     if detailed or any("rows" in block or "image" in block or block.get("level") for block in blocks):
         result["blocks"] = blocks
     return [result]

@@ -10,10 +10,26 @@ export function materialRoot(node) {
 export function renderRuns(node, runs, paragraphId) {
   node.replaceChildren();
   for (const run of runs) {
-    if (!run.text) continue;
+    if (!run.text && !run.object) continue;
     const span = node.ownerDocument.createElement("span");
     if (Number.isInteger(run.source)) span.dataset.wordRun = run.source;
     if (Number.isInteger(paragraphId)) span.dataset.wordOrigin = paragraphId;
+    if (run.object) {
+      span.dataset.wordObject = "true";
+      span.contentEditable = "false";
+      span.className = "word-inline-object";
+      for (const preview of run.images || []) {
+        const image = node.ownerDocument.createElement("img");
+        image.alt = "Image from the document";
+        image.src = preview.image;
+        if (preview.width) image.style.inlineSize = preview.width + "pt";
+        span.append(image);
+      }
+      if (!span.firstChild) span.textContent = "Embedded object";
+      node.append(span);
+      continue;
+    }
+    if (run.link) span.classList.add("word-linked-text");
     if (run.bold !== undefined) span.style.fontWeight = run.bold ? "700" : "400";
     if (run.italic !== undefined) span.style.fontStyle = run.italic ? "italic" : "normal";
     if (run.underline || run.strike) span.style.textDecoration = [run.underline && "underline", run.strike && "line-through"].filter(Boolean).join(" ");
@@ -56,6 +72,10 @@ export function readRuns(paragraph, paragraphId, baseline = new Map()) {
     if (node.hasAttribute("data-word-run")) {
       state.origin = Number(node.dataset.wordOrigin);
       state.source = Number(node.dataset.wordRun);
+    }
+    if (node.dataset.wordObject === "true") {
+      if (state.origin === paragraphId) runs.push({source: state.source, object: true});
+      return;
     }
     if (node.matches("b,strong")) state.bold = true;
     if (node.matches("i,em")) state.italic = true;

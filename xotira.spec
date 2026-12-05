@@ -14,7 +14,7 @@ if sys.platform == "linux":
     voice_data = [("models/voice-en", "models/voice-en")]
     voice_binaries = collect_dynamic_libs("vosk")
 elif sys.platform == "darwin":
-    hidden += ["Speech", "AVFoundation", "PyObjCTools.AppHelper"]
+    hidden += ["Speech", "AVFoundation", "Vision", "PyObjCTools.AppHelper"]
 
 version = None
 if sys.platform == "win32":  # publisher shown in the file's Properties and in Windows' security prompt (once signed)

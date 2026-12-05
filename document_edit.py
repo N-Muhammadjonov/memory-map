@@ -127,38 +127,52 @@ def update_word_runs(archive, xml, changes):
         old = word_runs(originals[index])
         if old is None:
             raise VaultError("This Word paragraph contains an object that needs a desktop editor.", 415)
-        previous = direct_children(paragraph, ns, "r")
+        items = [child for child in paragraph.childNodes if child.namespaceURI == ns and child.localName in {"r", "hyperlink"}]
+        previous = [run for item in items for run in (direct_children(item, ns, "r") if item.localName == "hyperlink" else [item])]
+        protected = [entry["source"] for entry in old if entry.get("object")]
+        properties = direct_children(paragraph, ns, "pPr")
+        section = direct_children(properties[0], ns, "sectPr") if properties else []
         after = change.get("after", [])
         if not isinstance(after, list) or len(after) > 200:
             raise VaultError("Too many new paragraphs.")
         can_remove = paragraph.parentNode.localName in {"body", "tc"}
         if change.get("remove") is True and can_remove:
+            if protected or section:
+                raise VaultError("Keep inline objects and section breaks in the document.", 422)
             if paragraph.parentNode.localName == "tc" and len(direct_children(paragraph.parentNode, ns, "p")) == 1:
                 raise VaultError("A Word table cell needs a paragraph.")
             paragraph.parentNode.removeChild(paragraph)
             continue
         groups = [change.get("runs"), *after]
+        for runs in groups:
+            if not isinstance(runs, list) or not all(isinstance(segment, dict) for segment in runs):
+                raise VaultError("Invalid document formatting.")
+        protected_edit = [entry.get("source") for runs in groups for entry in runs if entry.get("object") is True]
+        if protected_edit != protected:
+            raise VaultError("Keep inline objects in their original order.", 422)
         rewritten = [make_word_runs(xml, paragraph, previous, old, runs) for runs in groups]
         total += sum(len(segment.get("text", "")) for runs in groups for segment in runs)
         if total > 500000:
             raise VaultError("The edited text exceeds the document edit limit.", 413)
-        for item in previous:
+        for item in items:
             paragraph.removeChild(item)
         for run in rewritten[0]:
             paragraph.appendChild(run)
         last = paragraph
         for runs in rewritten[1:]:
             sibling = xml.createElementNS(ns, word_name(paragraph, "p"))
-            properties = direct_children(paragraph, ns, "pPr")
             if properties:
                 inherited = properties[0].cloneNode(True)
-                for section in direct_children(inherited, ns, "sectPr"):
-                    inherited.removeChild(section)
+                for section_properties in direct_children(inherited, ns, "sectPr"):
+                    inherited.removeChild(section_properties)
                 sibling.appendChild(inherited)
             for run in runs:
                 sibling.appendChild(run)
             paragraph.parentNode.insertBefore(sibling, last.nextSibling)
             last = sibling
+        if section and last is not paragraph:
+            properties[0].removeChild(section[0])
+            direct_children(last, ns, "pPr")[0].appendChild(section[0])
 
 
 def direct_children(node, namespace, local):
@@ -174,18 +188,39 @@ def make_word_runs(xml, paragraph, previous, old, segments):
         raise VaultError("Invalid document formatting.")
     ns = paragraph.namespaceURI
     output = []
+    parent = None
     length = 0
+
+    def emit(run, source):
+        nonlocal parent
+        wrapper = source.parentNode if source is not None and source.parentNode.localName == "hyperlink" else None
+        if wrapper is None:
+            output.append(run)
+        else:
+            if wrapper is not parent:
+                output.append(wrapper.cloneNode(False))
+            output[-1].appendChild(run)
+        parent = wrapper
+
     for segment in segments:
-        if not isinstance(segment, dict) or not valid_word_text(segment.get("text"), "\n\t"):
+        if not isinstance(segment, dict):
+            raise VaultError("Invalid document formatting.")
+        index = segment.get("source")
+        if index is not None and (type(index) is not int or not 0 <= index < len(previous)):
+            raise VaultError("Invalid formatting source.")
+        source = previous[index] if index is not None else None
+        existing = old[index] if index is not None else {}
+        if segment.get("object") is True:
+            if not existing.get("object") or segment.get("text", "") != "":
+                raise VaultError("Invalid Word inline object.")
+            emit(source.cloneNode(True), source)
+            continue
+        if existing.get("object") or not valid_word_text(segment.get("text"), "\n\t"):
             raise VaultError("Invalid text in a Word paragraph.")
         text = segment["text"]
         length += len(text)
         if length > MAX_WORD_PARAGRAPH:
             raise VaultError("The edited Word paragraph is too large.", 413)
-        index = segment.get("source")
-        if index is not None and (type(index) is not int or not 0 <= index < len(previous)):
-            raise VaultError("Invalid formatting source.")
-        existing = old[index] if index is not None else {}
         run = xml.createElementNS(ns, word_name(paragraph, "r"))
         source_properties = direct_children(previous[index], ns, "rPr") if index is not None else []
         properties = source_properties[0].cloneNode(True) if source_properties else xml.createElementNS(ns, word_name(paragraph, "rPr"))
@@ -226,7 +261,7 @@ def make_word_runs(xml, paragraph, previous, old, segments):
                 leaf.appendChild(xml.createTextNode(piece))
                 run.appendChild(leaf)
         if run.childNodes:
-            output.append(run)
+            emit(run, source)
     return output
 
 

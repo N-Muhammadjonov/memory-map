@@ -1768,7 +1768,10 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .document-file-actions { position: relative; }
 .document-file-actions > div { display: flex; flex-wrap: wrap; gap: 5px; padding-block: 4px; }
 .word-page {
-  inline-size: min(740px, 100%); min-block-size: 300px; padding: clamp(18px, 4vw, 56px);
+  --word-default-margin: clamp(18px, 4vw, 56px);
+  inline-size: min(740px, 100%); min-block-size: 300px;
+  padding: var(--word-top, var(--word-default-margin)) min(var(--word-right, var(--word-default-margin)), 18%)
+    var(--word-bottom, var(--word-default-margin)) min(var(--word-left, var(--word-default-margin)), 18%);
   background: #fffefa; color: #202828; border: 1px solid #d5ddd9;
   font: 1rem/1.57 var(--font); border-radius: 4px;
 }
@@ -1776,6 +1779,9 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .word-page p { margin: 0 0 10px; min-block-size: 1.35em; white-space: pre-wrap; }
 .word-page :is(h1, h2, h3, h4, h5, h6) { margin: 16px 0 8px; }
 .word-page td { border-color: #c2cdc6; }
+.word-page .word-page-break { break-before: page; margin-block-start: 2.5em; }
+.word-inline-object img { max-inline-size: 100%; block-size: auto; vertical-align: middle; }
+.word-linked-text { color: #22528c; text-decoration: underline; }
 
 .word-page[data-attachment-editor] { cursor: text; outline: none; }
 .word-page[data-attachment-editor]:focus-visible { box-shadow: 0 0 0 1px #8cb3a4; }
