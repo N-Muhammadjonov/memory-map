@@ -244,7 +244,7 @@
               <div class="map-pill-body" id="graph-controls-body" hidden>
                 <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
                 <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
-                <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
+                <button type="button" id="labels" aria-pressed="true" title="Show note and file labels">Labels</button>
                 <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
                 <button type="button" id="living-toggle" aria-pressed="false" title="Automatically rotate the 3D map">Auto-rotate</button>
                 <button type="button" id="graph-flow" aria-pressed="false" title="Show points of light moving along links">Link flow</button>
@@ -344,6 +344,29 @@
               <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
               <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
               <button type="button" class="compact note-highlight" data-note-format="highlight" title="Highlight" aria-label="Highlight"><mark>A</mark></button>
+              <details class="material-colors">
+                <summary>Colors</summary>
+                <div class="material-swatches">
+                  <button type="button" data-note-format="color" data-value="#202828">Ink</button>
+                  <button type="button" data-note-format="color" data-value="#9f1239">Red</button>
+                  <button type="button" data-note-format="color" data-value="#1d4ed8">Blue</button>
+                  <button type="button" data-note-format="color" data-value="#166534">Green</button>
+                  <button type="button" data-note-format="highlight" data-value="yellow">Yellow marker</button>
+                  <button type="button" data-note-format="highlight" data-value="green">Green marker</button>
+                  <button type="button" data-note-format="highlight" data-value="blue">Blue marker</button>
+                  <button type="button" data-note-format="highlight" data-value="pink">Pink marker</button>
+                </div>
+              </details>
+              <details class="material-colors">
+                <summary>Styles</summary>
+                <div class="material-swatches">
+                  <button type="button" data-note-format="copyStyle">Save selected style</button>
+                  <button type="button" data-note-format="pasteStyle">Apply saved style</button>
+                  <button type="button" data-note-format="headingStyle">Heading</button>
+                  <button type="button" data-note-format="bodyStyle">Body</button>
+                  <span id="material-style-status" role="status"></span>
+                </div>
+              </details>
             </div>
             <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
             <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
@@ -1086,7 +1109,7 @@
           <h2 id="mirror-heading">Markdown folder mirror</h2>
           <button type="button" id="mirror-close" class="icon-btn">×</button>
         </div>
-        <p class="plan-meta">Copy active notes into a local Markdown folder for Obsidian or another editor. Password-protected notes are excluded.</p>
+        <p class="plan-meta">Write Markdown, original attachments and a JSON index for Obsidian and AI tools. This folder is readable without unlocking Memory Map. Password-protected notes are excluded.</p>
         <label for="mirror-dir">Target folder path</label>
         <input id="mirror-dir" placeholder="/Users/you/Documents/MemoryMap-Mirror" spellcheck="false">
         <label class="share-toggle"><input id="mirror-enabled" type="checkbox"> Automatically sync changes to this folder</label>
@@ -1189,6 +1212,8 @@
               <button type="button" id="export">Export Markdown (.zip)</button>
               <button type="button" id="export-portable">Export portable vault (.zip)</button>
               <button type="button" id="export-brain">Export AI Brain (.json)</button>
+              <button type="button" id="export-ai-workspace">Export for AI (.zip)</button>
+              <button type="button" id="copy-ai-note">Copy current note for AI</button>
               <button type="button" id="backup">Encrypted backup (.xotira)</button>
               <button type="button" id="export-note-docx">Export current note (.docx)</button>
               <button type="button" id="export-note-epub">Export current note (.epub)</button>

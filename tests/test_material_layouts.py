@@ -1,14 +1,20 @@
 import io
+import tempfile
 import shutil
 import sys
 import unittest
+from contextlib import closing
 from xml.etree import ElementTree
 from zipfile import ZipFile
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
 
 from document_edit import edit_word
 from document_preview import preview_office
-from pdf_content import FONT_DIRECTORY, edit_pdf_content, pdf_editor_page
-from vault import VaultError
+from pdf_content import FONT_DIRECTORY, edit_pdf_content, edit_pdf_pages, pdf_editor_page
+from vault import Vault, VaultError
+import markdown_mirror
 
 
 def complex_docx():
@@ -57,6 +63,104 @@ def scanned_pdf():
 
 
 class MaterialLayoutTests(unittest.TestCase):
+    def test_word_table_commands_and_sections_keep_document_objects(self):
+        package = io.BytesIO()
+        with ZipFile(package, "w") as archive:
+            archive.writestr("word/document.xml", '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body><w:tbl><w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="1440"/></w:tblGrid>
+              <w:tr><w:tc><w:p><w:r><w:t>First</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Second</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+              <w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Portrait</w:t></w:r></w:p>
+              <w:p><w:r><w:t>Landscape</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="15840" w:h="12240"/></w:sectPr></w:body></w:document>''')
+        content = package.getvalue()
+
+        for action in ("add-row", "add-column", "merge-right"):
+            content = edit_word(content, None, structure={"action": action, "table": 0, "row": 0, "column": 0})
+        sheet, = preview_office("table.docx", content, detailed=True)["sections"]
+        table = sheet["blocks"][0]
+        self.assertEqual(len(table["rows"]), 2)
+        self.assertEqual(table["spans"][0][0]["colSpan"], 2)
+        for action, row, column in (("split-cell", 0, 0), ("remove-column", 0, 1), ("remove-row", 1, 0)):
+            content = edit_word(content, None, structure={"action": action, "table": 0, "row": row, "column": column})
+        content = edit_word(content, None, structure={"action": "section-up", "section": 1})
+        sheet, = preview_office("table.docx", content, detailed=True)["sections"]
+        self.assertEqual(sheet["blocks"][0]["text"], "Landscape")
+        self.assertEqual([item["layout"]["width"] for item in sheet["sheets"]], [792, 612])
+        self.assertIn("First", sheet["blocks"][1]["rows"][0][0])
+
+    def test_pdf_pages_and_snapshot_restore_keep_page_annotations_associated(self):
+        try:
+            import pypdfium2 as pdf
+        except ImportError:
+            self.skipTest("Desktop PDF support is not installed")
+        data = io.BytesIO()
+        with pdf.PdfDocument.new() as seed:
+            for width, height in [(310, 450), (320, 460), (330, 470)]:
+                seed.new_page(width, height).close()
+            seed.save(data)
+        initial = data.getvalue()
+        output, page_map = edit_pdf_pages(initial, [{"page": 3, "rotate": 90}, {"page": 1}], [initial])
+        with pdf.PdfDocument(output) as result:
+            self.assertEqual(len(result), 5)
+            with closing(result[0]) as first:
+                self.assertEqual(first.get_rotation(), 90)
+                self.assertEqual(tuple(first.get_size()), (470, 330))
+            self.assertEqual(tuple(result.get_page_size(1)), (310, 450))
+        exported, _ = edit_pdf_pages(initial, [{"page": 2}], extract=True)
+        with pdf.PdfDocument(exported) as result:
+            self.assertEqual(len(result), 1)
+            self.assertEqual(tuple(result.get_page_size(0)), (320, 460))
+        with tempfile.TemporaryDirectory() as folder:
+            vault = Vault(Path(folder) / "archive.xotira")
+            vault.unlock("fixture archive passphrase", create=True)
+            note, = vault.create_notes([{"title": "Reference", "body": "PDF"}])
+            original = vault.store_attachment(note, "original.pdf", initial)
+            mark = {"kind": "text", "color": "#333333", "size": 16, "point": [.25, .4], "text": "Third page"}
+            vault.attachment_markup(note, original["id"], 3, {"revision": 0, "marks": [mark]})
+            result = vault.replace_attachment(note, original["id"], "original.pdf", sha256(initial).hexdigest(), output, page_map=page_map)
+            self.assertEqual(vault.attachment_markup(note, original["id"], 1)["marks"][0]["point"], [.6, .25])
+            revision, = vault.attachment_versions(note, original["id"])
+            recovery = vault.generate_recovery_key()
+            vault.unlock_with_recovery(recovery, "fixture changed passphrase")
+            name, previous, markup = vault.attachment_version(note, original["id"], revision["revision"])
+            self.assertEqual(previous, initial)
+            vault.replace_attachment(note, original["id"], name, result["checksum"], previous, restore_markup=markup)
+            self.assertEqual(vault.attachment_markup(note, original["id"], 3)["marks"], [mark])
+            self.assertEqual(len(vault.attachment_versions(note, original["id"])), 2)
+
+    def test_open_workspace_recovers_interrupted_publish_and_exports_standard_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            vault = Vault(root / "archive.xotira")
+            vault.unlock("fixture archive passphrase", create=True)
+            one, two = vault.create_notes([{"title": "One", "body": "Before"}, {"title": "Two", "body": "Before"}])
+            path = root / "Obsidian Vault"
+            path.mkdir()
+            (path / "MOC-Reference.md").write_text("External file")
+            markdown_mirror.set_config(vault, str(path), True)
+            markdown_mirror.sync_mirror(vault)
+            for ident, title in ((one, "One"), (two, "Two")):
+                vault.update_note(ident, {"revision": 1, "title": title, "tags": [], "body": "After"})
+            replace = markdown_mirror.os.replace
+
+            def interrupt(src, dst):
+                if dst == path / "Two.md":
+                    raise OSError("interrupted")
+                replace(src, dst)
+
+            with patch.object(markdown_mirror.os, "replace", side_effect=interrupt), self.assertRaises(OSError):
+                markdown_mirror.sync_mirror(vault)
+            self.assertEqual((path / "One.md").read_text(), "After")
+            self.assertEqual((path / "Two.md").read_text(), "Before")
+            markdown_mirror.sync_mirror(vault)
+            self.assertEqual((path / "Two.md").read_text(), "After")
+            self.assertEqual((path / "MOC-Reference.md").read_text(), "External file")
+            asset = vault.store_attachment(one, "pages.pdf", b"%PDF-1.7 sample")
+            with ZipFile(io.BytesIO(), "w") as archive:
+                markdown_mirror.add_ai_workspace(vault, archive)
+                self.assertIn("assets/" + asset["id"] + "/pages.pdf", archive.namelist())
+                self.assertIn("_meta/MemoryMap AI Index.json", archive.namelist())
+                self.assertFalse(any(name.endswith((".xotira", ".lock", ".xotira-mirror.json")) for name in archive.namelist()))
+
     def test_docx_mixed_runs_tables_and_section_roundtrip(self):
         try:
             original = complex_docx()

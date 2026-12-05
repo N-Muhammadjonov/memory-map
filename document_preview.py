@@ -118,7 +118,11 @@ def word_runs(paragraph, *, previews=None):
         properties = run.find("{*}rPr")
         attributes = {}
         if properties is not None:
-            for key, tag in {**WORD_MARKS, "size": "sz", "highlight": "highlight"}.items():
+            fonts = properties.find("{*}rFonts")
+            family = word_value(fonts, "ascii") or word_value(fonts, "hAnsi", "")
+            if re.fullmatch(r"[\w .-]{1,80}", family):
+                attributes["font"] = family
+            for key, tag in {**WORD_MARKS, "size": "sz", "highlight": "highlight", "color": "color"}.items():
                 child = properties.find(f"{{*}}{tag}")
                 if child is not None:
                     value = next(iter(child.attrib.values()), "true")
@@ -126,6 +130,8 @@ def word_runs(paragraph, *, previews=None):
                         attributes[key] = int(value) / 2
                     elif key == "highlight":
                         attributes[key] = next((tone for tone, name in WORD_HIGHLIGHTS.items() if value == name), None)
+                    elif key == "color" and re.fullmatch(r"[a-fA-F0-9]{6}", word_value(child, "val", "")):
+                        attributes[key] = "#" + word_value(child, "val").lower()
                     elif key in WORD_MARKS:
                         attributes[key] = value not in {"0", "false", "none", "off"}
         result.append({"source": index, "text": paragraph_text(run), **attributes, **({"link": True} if link else {})})
@@ -233,6 +239,7 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
     text = []
     size = 0
     ids = {paragraph: index for index, paragraph in enumerate(root.iterfind(".//{*}p"))} if detailed else {}
+    table_ids = {table: index for index, table in enumerate(root.iterfind(".//{*}tbl"))} if detailed else {}
 
     def content(paragraph, value):
         properties = paragraph.find("./{*}pPr/{*}pStyle")
@@ -303,7 +310,7 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
             previous = current
             if size >= MAX_TEXT:
                 break
-        return {"rows": rows, **({"cells": table, "spans": spans} if detailed else {})}
+        return {"rows": rows, **({"cells": table, "spans": spans, "wordTable": table_ids[item]} if detailed else {})}
 
     for item in container:
         tag = local_name(item.tag)

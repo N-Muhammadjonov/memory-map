@@ -186,10 +186,21 @@ def check_complex_materials(page):
       selection.removeAllRanges(); selection.addRange(range);
     }""")
     page.click('[data-note-format=bold]')
-    docx.get_by_role("button", name="Save changes", exact=True).click()
+    page.locator(".material-colors summary").first.click()
+    page.locator('[data-note-format="color"][data-value="#1d4ed8"]').click()
+    docx.get_by_role("button", name="Review changes", exact=True).click()
+    review = page.get_by_role("dialog", name="Review document changes")
+    expect(review).to_contain_text("Text color #1d4ed8")
+    review.get_by_role("button", name="Accept all").click()
     expect(docx.locator(".edit-status")).to_have_text("Saved")
     expect(docx.locator(".word-inline-object img")).to_be_visible()
     expect(docx.locator(".word-linked-text")).to_contain_text("Read the source")
+    assert docx.locator(".word-linked-text").evaluate("element => getComputedStyle(element).color") == "rgb(29, 78, 216)"
+    docx.get_by_role("button", name="Compare and versions").click()
+    compare = page.get_by_role("dialog", name="Compare documents and versions")
+    expect(compare).to_contain_text("Current document")
+    expect(compare.get_by_role("button", name="Restore selected version")).to_be_enabled()
+    compare.get_by_role("button", name="Close").click()
     if not (sys.platform == "darwin" or shutil.which("tesseract")):
         return
     scan = attach_in_note(page, "scan.pdf", scanned_pdf())
@@ -212,6 +223,19 @@ def check_complex_materials(page):
     with pdfium.PdfDocument(str(download.value.path())) as pdf:
         assert len(pdf) == 2
         assert "Memory Map OCR saved" in pdf[0].get_textpage().get_text_range()
+    scan.get_by_role("button", name="Pages", exact=True).click()
+    studio = page.get_by_role("dialog", name="PDF page studio")
+    expect(studio.locator("article")).to_have_count(2)
+    studio.locator("article").first.get_by_role("button", name="Rotate").click()
+    studio.locator("article").first.get_by_role("button", name="Later").click()
+    studio.get_by_role("button", name="Save page order").click()
+    expect(studio).to_be_hidden()
+    expect(scan.locator('canvas[aria-label="PDF, page 1"]')).to_be_visible()
+    with page.expect_download() as download:
+        scan.get_by_role("button", name="Download scan.pdf").click()
+    with pdfium.PdfDocument(str(download.value.path())) as pdf:
+        assert pdf[1].get_rotation() == 90
+        assert "Memory Map OCR saved" in pdf[1].get_textpage().get_text_range()
 
 
 def check_graph_workspace(page):

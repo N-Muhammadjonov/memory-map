@@ -7,6 +7,20 @@ globalThis.matchMedia = () => ({matches: false});
 globalThis.ResizeObserver = class { observe() {} };
 globalThis.requestAnimationFrame = () => 1;
 
+test("3D label placement wraps the complete title and keeps it above the selected node", () => {
+  const point = {id: "apply", title: "Applying for international universities and financial aid", x: 190, y: 135, radius: 13, degree: 1};
+  const second = {id: "other", title: "Another visible node", x: 390, y: 145, radius: 9, degree: 1};
+  const text = [];
+  const graph = {width: 560, height: 295, mode: "3d", projected: [point, second], showLabels: true, selected: point.id,
+    context: {measureText: value => ({width: value.length * 8}), fillRect() {}, fillText: value => text.push(value)}};
+  NoteGraph.prototype.drawLabels.call(graph, null, {bg: "#071014", labelPrimary: "#ffffff"});
+  const label = graph.labelHits.find(hit => hit.point === point);
+  assert.ok(label.bottom < point.y - point.radius);
+  assert.equal(text.slice(0, -1).join(" "), point.title);
+  assert.equal(text.at(-1), second.title);
+  assert.ok(!text.join(" ").includes("…"));
+});
+
 function makeGraph(width = 820, height = 530) {
   const moves = [];
   const canvas = {

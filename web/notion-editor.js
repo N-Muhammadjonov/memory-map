@@ -1,4 +1,4 @@
-import {materialRoot} from "./material-format.js";
+import {materialRoot, materialStyle, textColor} from "./material-format.js";
 import {saveBlob} from "./native-downloads.js";
 import {t} from "./i18n.js";
 import {applyInlineStyle, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, selectionFontSize} from "./inline-format.js";
@@ -1159,6 +1159,7 @@ export class NotionEditor {
       this.updateBubble();
     });
     const fontPick = document.getElementById("font-size-select");
+    const ribbon = document.querySelector(".note-format-ribbon");
     let fontRange = null, fontTarget = null;
     const formattingRoot = selection => {
       if (!selection?.rangeCount) return null;
@@ -1190,12 +1191,15 @@ export class NotionEditor {
     this.syncFontSize = syncFontSize;
     this.resetFontRange = () => { fontRange = null; fontTarget = null; };
     document.addEventListener("selectionchange", () => {
-      if (document.activeElement !== fontPick) captureFontRange();
+      if (document.activeElement !== fontPick && !ribbon?.contains(document.activeElement)) captureFontRange();
       syncFontSize();
     });
     document.addEventListener("focusin", event => {
-      if (event.target !== fontPick && !this.doc.contains(event.target) && !materialRoot(event.target)) this.resetFontRange();
+      if (event.target !== fontPick && !ribbon?.contains(event.target) && !this.doc.contains(event.target) && !materialRoot(event.target)) this.resetFontRange();
       syncFontSize();
+    });
+    ribbon?.addEventListener("pointerdown", event => {
+      if (event.target.closest("summary") && !ribbon.contains(document.activeElement)) captureFontRange();
     });
     fontPick?.addEventListener("pointerdown", () => { if (document.activeElement !== fontPick) captureFontRange(); });
     fontPick?.addEventListener("blur", () => { this.resetFontRange(); syncFontSize(); });
@@ -1209,11 +1213,47 @@ export class NotionEditor {
       control.addEventListener("pointerdown", event => event.preventDefault());
       control.addEventListener("click", () => {
         const selection = window.getSelection();
+        if (ribbon?.contains(document.activeElement) && fontRange && fontTarget?.isConnected &&
+            fontTarget.contains(fontRange.startContainer) && fontTarget.contains(fontRange.endContainer)) {
+          const range = fontRange.cloneRange();
+          fontTarget.focus({preventScroll: true});
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
         const root = formattingRoot(selection);
         if (!root) return;
         const command = control.dataset.noteFormat;
-        if (command === "highlight") applyInlineStyle(root, selection, "highlight", "yellow");
-        else document.execCommand(command);
+        if (command === "highlight") applyInlineStyle(root, selection, "highlight", control.dataset.value || "yellow");
+        else if (command === "color" && root !== this.doc) {
+          const color = textColor(control.dataset.value);
+          if (color && !selection.isCollapsed) document.execCommand("foreColor", false, color);
+        } else if (["copyStyle", "pasteStyle", "headingStyle", "bodyStyle"].includes(command) && root !== this.doc) {
+          const message = document.getElementById("material-style-status");
+          if (command === "copyStyle") {
+            const preset = materialStyle(selection);
+            if (preset) {
+              localStorage.setItem("memory-map-material-style", JSON.stringify(preset));
+              message.textContent = "Style saved";
+            }
+            return;
+          }
+          const preset = command === "pasteStyle" ? JSON.parse(localStorage.getItem("memory-map-material-style") || "null") :
+            {color: "#202828", size: command === "headingStyle" ? 22 : 12, bold: command === "headingStyle"};
+          if (!preset || selection.isCollapsed) {
+            message.textContent = preset ? "Select text to format" : "Save a style first";
+            return;
+          }
+          if (textColor(preset.color)) document.execCommand("foreColor", false, preset.color);
+          if (root.dataset.attachmentEditor === "word" && typeof preset.font === "string" && /^[\p{L}\p{N}_ .-]{1,80}$/u.test(preset.font)) {
+            document.execCommand("fontName", false, preset.font);
+          }
+          for (const [style, name] of Object.entries({bold: "bold", italic: "italic", underline: "underline", strike: "strikeThrough"})) {
+            if (typeof preset[style] === "boolean" && document.queryCommandState(name) !== preset[style]) document.execCommand(name);
+          }
+          if (Number.isFinite(preset.size)) applyInlineStyle(root, selection, "size", preset.size);
+          if (preset.highlight && materialStyle(selection)?.highlight !== preset.highlight) applyInlineStyle(root, selection, "highlight", preset.highlight);
+          message.textContent = "Style applied";
+        } else document.execCommand(command);
         finishFormat(root);
       });
     }

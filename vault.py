@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 import threading
 import time
@@ -60,6 +61,11 @@ MARKUP_SCHEMA = """CREATE TABLE IF NOT EXISTS attachment_markup (
     surface INTEGER NOT NULL, revision INTEGER NOT NULL, sealed BLOB NOT NULL,
     PRIMARY KEY (attachment_id, surface)
 )"""
+ATTACHMENT_HISTORY_SCHEMA = """CREATE TABLE IF NOT EXISTS attachment_history (
+    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL, saved TEXT NOT NULL, sealed BLOB NOT NULL,
+    PRIMARY KEY (attachment_id, revision)
+)"""
 STRUCTURE_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS entity_fields (
         note_id TEXT PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,
@@ -85,6 +91,7 @@ SCHEMA = (
     "CREATE INDEX attachment_note ON attachments(note_id)",
     DRAWING_SCHEMA,
     MARKUP_SCHEMA,
+    ATTACHMENT_HISTORY_SCHEMA,
     *STRUCTURE_SCHEMA,
 )
 
@@ -323,6 +330,8 @@ class Vault:
         descriptor = os.open(lock_path, flags, 0o600)
         locked = False
         try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode) or lock_path.is_symlink():
+                raise VaultError("The vault lock path must be a regular file.", 409)
             try:
                 if fcntl is not None:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -445,6 +454,7 @@ class Vault:
         with self.connection() as database, database:
             database.execute(DRAWING_SCHEMA)
             database.execute(MARKUP_SCHEMA)
+            database.execute(ATTACHMENT_HISTORY_SCHEMA)
             entities = {}
             for note_id, revision, encrypted in database.execute("SELECT note_id, revision, sealed FROM entity_fields"):
                 context = b"Xotira/1/" + vault_id + f"/entity/{note_id}/{revision}".encode("ascii")
@@ -588,6 +598,14 @@ class Vault:
                 with database:
                     database.execute("BEGIN IMMEDIATE")
                     database.execute(MARKUP_SCHEMA)
+                    database.execute(ATTACHMENT_HISTORY_SCHEMA)
+                    history = database.execute("SELECT attachment_id, revision, sealed FROM attachment_history").fetchall()
+                    for attachment_id, revision, encrypted in history:
+                        ident = att_map[attachment_id] + attachment_id
+                        context = b"Xotira/1/" + vault_id + f"/attachment-history/{ident}/{revision}".encode("ascii")
+                        updated = seal(new_cipher, unseal(old_cipher, encrypted, context), context)
+                        database.execute("UPDATE attachment_history SET sealed = ? WHERE attachment_id = ? AND revision = ?",
+                                         (updated, attachment_id, revision))
                     for attachment_id, surface, revision, encrypted in database.execute(
                         "SELECT attachment_id, surface, revision, sealed FROM attachment_markup"
                     ):
@@ -1618,7 +1636,8 @@ class Vault:
         return details, content
 
     def replace_attachment(self, note_id: str, attachment_id: str, filename: str,
-                           checksum: str, content: bytes) -> dict[str, Any]:
+                           checksum: str, content: bytes, *, page_map: dict[int, tuple[int, int]] | None = None,
+                           restore_markup: list | None = None) -> dict[str, Any]:
         cipher = self.require_unlocked()
         details, previous = self.editable_attachment(note_id, attachment_id)
         if not hmac.compare_digest(hashlib.sha256(previous).hexdigest(), checksum):
@@ -1629,7 +1648,7 @@ class Vault:
         if len(content) > MAX_ATTACHMENT:
             raise VaultError("An attachment can be up to 64 MiB.", 413)
         digest = hashlib.sha256(content).hexdigest()
-        if digest == checksum:
+        if digest == checksum and restore_markup is None:
             return {"checksum": digest, "changed": False}
         from document_preview import validate_document_replacement
         validate_document_replacement(name, content)
@@ -1641,12 +1660,91 @@ class Vault:
         ident = note_id + attachment_id
         metadata = b"\x00" + json.dumps(details, ensure_ascii=False).encode()
         with self.connection() as database, database:
+            database.execute("BEGIN IMMEDIATE")
+            current = database.execute("SELECT name, contents FROM attachments WHERE id = ? AND note_id = ?",
+                                       (attachment_id, note_id)).fetchone()
+            if (not current or file_metadata(unseal(cipher, current[0], self._context("filename", ident))).get("trashed")
+                    or not hmac.compare_digest(hashlib.sha256(unseal(cipher, current[1], self._context("attachment", ident))).hexdigest(), checksum)):
+                raise VaultError("This attachment changed. Reopen it before saving another version.", 409)
+            if Path(name).suffix.lower() in {".docx", ".pdf"}:
+                self._snapshot_attachment(database, cipher, attachment_id, ident, previous)
             database.execute("UPDATE attachments SET name = ?, contents = ? WHERE id = ? AND note_id = ?", (
                 seal(cipher, metadata, self._context("filename", ident)),
                 seal(cipher, content, self._context("attachment", ident)), attachment_id, note_id,
             ))
+            if restore_markup is not None:
+                self._restore_attachment_markup(database, cipher, attachment_id, ident, restore_markup)
+            elif page_map is not None:
+                self._move_pdf_markup(database, cipher, attachment_id, ident, page_map)
         self.changes += 1
         return {"checksum": digest, "changed": True}
+
+    def _snapshot_attachment(self, database, cipher, attachment_id, ident, previous):
+        revision, = database.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM attachment_history WHERE attachment_id = ?",
+                                     (attachment_id,)).fetchone()
+        rows = database.execute("SELECT surface, revision, sealed FROM attachment_markup WHERE attachment_id = ? ORDER BY surface",
+                                (attachment_id,)).fetchall()
+        markup = [[surface, json.loads(unseal(cipher, data, self._context(f"file-markup.{surface}", ident, version)))]
+                  for surface, version, data in rows]
+        info = json.dumps(markup, ensure_ascii=False).encode()
+        sealed = seal(cipher, len(info).to_bytes(8, "big") + info + previous,
+                      self._context("attachment-history", ident, revision))
+        database.execute("INSERT INTO attachment_history VALUES (?, ?, ?, ?)",
+                         (attachment_id, revision, datetime.now().astimezone().isoformat(timespec="seconds"), sealed))
+
+    def attachment_versions(self, note_id: str, attachment_id: str) -> list[dict[str, Any]]:
+        self.editable_attachment(note_id, attachment_id)
+        with self.connection() as database:
+            return [{"revision": revision, "saved": saved} for revision, saved in database.execute(
+                "SELECT revision, saved FROM attachment_history WHERE attachment_id = ? ORDER BY revision DESC", (attachment_id,))]
+
+    def attachment_version(self, note_id: str, attachment_id: str, revision: int):
+        details, _ = self.editable_attachment(note_id, attachment_id)
+        cipher = self.require_unlocked()
+        with self.connection() as database:
+            row = database.execute("SELECT sealed FROM attachment_history WHERE attachment_id = ? AND revision = ?",
+                                   (attachment_id, revision)).fetchone()
+        if row is None:
+            raise VaultError("This document version could not be found.", 404)
+        plain = unseal(cipher, row[0], self._context("attachment-history", note_id + attachment_id, revision))
+        boundary = 8 + int.from_bytes(plain[:8], "big")
+        return details["name"], plain[boundary:], json.loads(plain[8:boundary])
+
+    def _restore_attachment_markup(self, database, cipher, attachment_id, ident, markup):
+        revision, = database.execute("SELECT COALESCE(MAX(revision), 0) + 1 FROM attachment_markup WHERE attachment_id = ?",
+                                     (attachment_id,)).fetchone()
+        database.execute("DELETE FROM attachment_markup WHERE attachment_id = ?", (attachment_id,))
+        for surface, marks in markup:
+            sealed = seal(cipher, json.dumps(marks, ensure_ascii=False).encode(),
+                          self._context(f"file-markup.{surface}", ident, revision))
+            database.execute("INSERT INTO attachment_markup VALUES (?, ?, ?, ?)", (attachment_id, surface, revision, sealed))
+
+    def _move_pdf_markup(self, database, cipher, attachment_id, ident, page_map):
+        rows = database.execute("SELECT surface, revision, sealed FROM attachment_markup WHERE attachment_id = ?",
+                                (attachment_id,)).fetchall()
+        if not rows:
+            return
+        next_revision = max(row[1] for row in rows) + 1
+        database.execute("DELETE FROM attachment_markup WHERE attachment_id = ?", (attachment_id,))
+        for surface, revision, encrypted in rows:
+            if surface not in page_map:
+                continue
+            next_surface, turn = page_map[surface]
+            marks = json.loads(unseal(cipher, encrypted, self._context(f"file-markup.{surface}", ident, revision)))
+
+            def rotate(point):
+                x, y = point
+                return {0: [x, y], 90: [1 - y, x], 180: [1 - x, 1 - y], 270: [y, 1 - x]}[turn]
+
+            for mark in marks:
+                if "point" in mark:
+                    mark["point"] = rotate(mark["point"])
+                if "points" in mark:
+                    mark["points"] = [rotate(point) for point in mark["points"]]
+            sealed = seal(cipher, json.dumps(marks, ensure_ascii=False).encode(),
+                          self._context(f"file-markup.{next_surface}", ident, next_revision))
+            database.execute("INSERT INTO attachment_markup VALUES (?, ?, ?, ?)",
+                             (attachment_id, next_surface, next_revision, sealed))
 
     def _attachment(self, note_id: str, attachment_id: str) -> tuple[dict[str, Any], bytes]:
         cipher = self.require_unlocked()

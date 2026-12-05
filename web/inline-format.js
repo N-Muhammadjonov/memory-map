@@ -128,7 +128,8 @@ export function selectionFontSize(root, selection) {
 /** Apply/remove the style to exact selected character spans, including selections spanning blocks. */
 export function applyInlineStyle(root, selection, type, value) {
   if (!selection?.rangeCount || selection.isCollapsed || !["size", "highlight"].includes(type)) return false;
-  if (type === "size" && value !== null && !FONT_SIZE_POINTS.includes(Number(value))) return false;
+  if (type === "size" && value !== null && !FONT_SIZE_POINTS.includes(Number(value)) &&
+      !(root.dataset?.attachmentEditor && Number(value) >= 6 && Number(value) <= 96 && Number.isInteger(Number(value) * 2))) return false;
   if (type === "highlight" && !HIGHLIGHT_TONES.includes(value)) return false;
   const range = selection.getRangeAt(0);
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return false;

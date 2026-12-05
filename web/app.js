@@ -3680,6 +3680,15 @@ $("import-zip-file").addEventListener("change", event => {
   });
 });
 $("export-brain").addEventListener("click", () => void run(() => exportUnencrypted("/export/brain", "MemoryMap-Brain.json")));
+$("export-ai-workspace").addEventListener("click", () => void run(() => exportUnencrypted("/export/ai-workspace", "MemoryMap-AI-Workspace.zip")));
+$("copy-ai-note").addEventListener("click", () => void run(async () => {
+  const note = state.note?.id;
+  if (!note) throw new Error("Open a note to copy it for AI.");
+  if (!await flush()) return;
+  const {text} = await request(`/notes/${note}?view=ai-copy`);
+  await navigator.clipboard.writeText(text);
+  status("Current note copied as Markdown.");
+}));
 $("import").addEventListener("click", () => $("import-files").click());
 $("import-files").addEventListener("change", () => {
   const files = Array.from($("import-files").files); $("import-files").value = "";
@@ -4155,11 +4164,15 @@ for (const id of ["clipper-close", "clip-cancel"]) $(id)?.addEventListener("clic
 
 const mirrorDialog = $("mirror-dialog");
 function renderMirrorStatus(cfg) {
-  $("mirror-dir").value = cfg.dir || "";
+  $("mirror-dir").value = cfg.dir || cfg.suggestedDir || "";
   $("mirror-enabled").checked = Boolean(cfg.enabled);
   $("mirror-status").textContent = cfg.lastSync
     ? `Last synced: ${cfg.lastSync.replace("T", " ")} (${cfg.files || 0} files)`
     : "Not synced yet.";
+  if (cfg.error) {
+    $("mirror-error").textContent = cfg.error;
+    $("mirror-error").hidden = false;
+  }
 }
 $("open-mirror")?.addEventListener("click", () => void run(async () => {
   $("mirror-error").hidden = true;

@@ -64,8 +64,8 @@ def word_text(data: bytes):
     return [{"id": index, "text": value[0]} for index, value in paragraphs.items()]
 
 
-def edit_word(data: bytes, changes, *, rich=False):
-    if not isinstance(changes, list) or not 0 < len(changes) <= 2000:
+def edit_word(data: bytes, changes, *, rich=False, lock_layout=False, structure=None):
+    if structure is None and (not isinstance(changes, list) or not 0 < len(changes) <= 2000):
         raise VaultError("Choose the Word paragraphs to update.")
     output = io.BytesIO()
     try:
@@ -74,8 +74,10 @@ def edit_word(data: bytes, changes, *, rich=False):
             if total_size > MAX_ATTACHMENT * 4 or len(original.namelist()) != len(set(original.namelist())):
                 raise VaultError("Open this large or unsupported Word package in a desktop editor.", 413)
             xml, paragraphs = word_paragraphs(original)
-            if rich:
-                update_word_runs(original, xml, changes)
+            if structure is not None:
+                update_word_structure(xml, structure)
+            elif rich:
+                update_word_runs(original, xml, changes, lock_layout=lock_layout)
             else:
                 seen = set()
                 for change in changes:
@@ -111,7 +113,7 @@ def valid_word_text(value, whitespace=""):
     )
 
 
-def update_word_runs(archive, xml, changes):
+def update_word_runs(archive, xml, changes, *, lock_layout=False):
     source = xml_member(archive, WORD_PART)
     originals = list(source.iterfind(".//{*}p"))
     ns = xml.documentElement.namespaceURI
@@ -135,6 +137,8 @@ def update_word_runs(archive, xml, changes):
         after = change.get("after", [])
         if not isinstance(after, list) or len(after) > 200:
             raise VaultError("Too many new paragraphs.")
+        if lock_layout and (after or change.get("remove") is True):
+            raise VaultError("Unlock the Word layout before adding or removing blocks.", 422)
         can_remove = paragraph.parentNode.localName in {"body", "tc"}
         if change.get("remove") is True and can_remove:
             if protected or section:
@@ -183,6 +187,166 @@ def word_name(node, local):
     return f"{node.prefix}:{local}" if node.prefix else local
 
 
+def update_word_structure(xml, operation):
+    if not isinstance(operation, dict):
+        raise VaultError("Choose a Word structure and action.")
+    action = operation.get("action")
+    if not isinstance(action, str):
+        raise VaultError("Choose a Word structure and action.")
+    if action in {"section-up", "section-down"}:
+        reorder_word_section(xml, operation.get("section"), -1 if action == "section-up" else 1)
+        return
+    ns = xml.documentElement.namespaceURI
+    tables = xml.getElementsByTagNameNS(ns, "tbl")
+    table_number, row_number, column = (operation.get(key) for key in ("table", "row", "column"))
+    if any(type(value) is not int or value < 0 for value in (table_number, row_number, column)) or table_number >= len(tables):
+        raise VaultError("Choose a table cell first.")
+    table = tables[table_number]
+    rows = direct_children(table, ns, "tr")
+    if row_number >= len(rows):
+        raise VaultError("This table row could not be found.")
+    row = rows[row_number]
+    cells = direct_children(row, ns, "tc")
+    if column >= len(cells):
+        raise VaultError("This table cell could not be found.")
+    if table.getElementsByTagNameNS(ns, "vMerge") or table.getElementsByTagNameNS(ns, "hMerge"):
+        raise VaultError("Structural edits are unavailable for tables with legacy or vertical merges.", 415)
+
+    def blank_cell(model, *, keep_span=False):
+        cell = xml.createElementNS(ns, word_name(model, "tc"))
+        props = direct_children(model, ns, "tcPr")
+        if props:
+            style = props[0].cloneNode(True)
+            for attribute in direct_children(style, ns, "tcW") + ([] if keep_span else direct_children(style, ns, "gridSpan")):
+                style.removeChild(attribute)
+            cell.appendChild(style)
+        cell.appendChild(xml.createElementNS(ns, word_name(model, "p")))
+        return cell
+
+    def cell_span(cell):
+        props = direct_children(cell, ns, "tcPr")
+        spans = direct_children(props[0], ns, "gridSpan") if props else []
+        value = spans[0].getAttributeNS(ns, "val") if spans else "1"
+        if not re.fullmatch(r"[0-9]{1,2}", value) or not 1 <= int(value) <= 30:
+            raise VaultError("Invalid Word table grid.", 422)
+        return int(value)
+
+    def set_span(cell, count):
+        props = direct_children(cell, ns, "tcPr")
+        style = props[0] if props else xml.createElementNS(ns, word_name(cell, "tcPr"))
+        if not props:
+            cell.insertBefore(style, cell.firstChild)
+        for attribute in direct_children(style, ns, "tcW") + direct_children(style, ns, "gridSpan"):
+            style.removeChild(attribute)
+        if count > 1:
+            setting = xml.createElementNS(ns, word_name(cell, "gridSpan"))
+            if cell.prefix:
+                setting.setAttributeNS(ns, word_name(cell, "val"), str(count))
+            else:
+                setting.setAttribute("xmlns:w", ns)
+                setting.setAttributeNS(ns, "w:val", str(count))
+            style.insertBefore(setting, style.firstChild)
+
+    selected = cells[column]
+    if action == "add-row":
+        if len(rows) >= 100:
+            raise VaultError("This editor supports up to 100 rows per table.", 413)
+        next_row = xml.createElementNS(ns, word_name(row, "tr"))
+        for cell in cells:
+            next_row.appendChild(blank_cell(cell, keep_span=True))
+        table.insertBefore(next_row, row.nextSibling)
+    elif action == "remove-row":
+        if len(rows) == 1:
+            raise VaultError("A Word table needs at least one row.")
+        table.removeChild(row)
+    elif action in {"add-column", "remove-column"}:
+        each_row = [direct_children(item, ns, "tc") for item in rows]
+        grids = direct_children(table, ns, "tblGrid")
+        if len(grids) != 1 or any(len(items) != len(cells) or any(cell_span(cell) != 1 for cell in items) for items in each_row):
+            raise VaultError("Unmerge the cells before editing the complete column.", 415)
+        grid = grids[0]
+        widths = direct_children(grid, ns, "gridCol")
+        if len(widths) != len(cells):
+            raise VaultError("The Word table has an irregular column grid.", 415)
+        if action == "add-column":
+            if len(cells) >= 30:
+                raise VaultError("This editor supports up to 30 columns per table.", 413)
+            grid.insertBefore(widths[column].cloneNode(True), widths[column].nextSibling)
+            for items in each_row:
+                reference = items[column]
+                reference.parentNode.insertBefore(blank_cell(reference), reference.nextSibling)
+        else:
+            if len(cells) == 1:
+                raise VaultError("A Word table needs at least one column.")
+            grid.removeChild(widths[column])
+            for items in each_row:
+                items[column].parentNode.removeChild(items[column])
+    elif action == "merge-right":
+        if column + 1 >= len(cells):
+            raise VaultError("Choose a cell with another cell to its right.")
+        following = cells[column + 1]
+        set_span(selected, cell_span(selected) + cell_span(following))
+        for child in list(following.childNodes):
+            if child.namespaceURI == ns and child.localName != "tcPr":
+                selected.appendChild(child)
+        row.removeChild(following)
+    elif action == "split-cell":
+        count = cell_span(selected)
+        if count == 1:
+            raise VaultError("Choose a horizontally merged cell to split.")
+        set_span(selected, 1)
+        following = selected.nextSibling
+        for _ in range(count - 1):
+            row.insertBefore(blank_cell(selected), following)
+    else:
+        raise VaultError("Choose a Word table action.")
+
+
+def reorder_word_section(xml, index, offset):
+    ns = xml.documentElement.namespaceURI
+    containers = direct_children(xml.documentElement, ns, "body")
+    if len(containers) != 1:
+        raise VaultError("This Word document does not have an editable body.", 415)
+    body = containers[0]
+    final = direct_children(body, ns, "sectPr")
+    if not final:
+        raise VaultError("This document does not have independent Word sections.")
+    groups, blocks = [], []
+    for item in body.childNodes:
+        if item.namespaceURI != ns or item.localName == "sectPr":
+            continue
+        blocks.append(item)
+        props = direct_children(item, ns, "pPr")
+        boundary = direct_children(props[0], ns, "sectPr") if props else []
+        if boundary:
+            groups.append((blocks, boundary[0]))
+            blocks = []
+    groups.append((blocks, final[0]))
+    if type(index) is not int or not 0 <= index < len(groups) or not 0 <= index + offset < len(groups):
+        raise VaultError("Choose a section with a neighboring section in that direction.")
+    if any(direct_children(properties, ns, "headerReference") or direct_children(properties, ns, "footerReference") for _, properties in groups):
+        raise VaultError("Sections with linked headers or footers need a layout editor to reorder them.", 415)
+    groups.insert(index + offset, groups.pop(index))
+    for items, properties in groups:
+        properties.parentNode.removeChild(properties)
+        for item in items:
+            body.removeChild(item)
+    for position, (items, properties) in enumerate(groups):
+        if position + 1 < len(groups):
+            if not items or items[-1].localName != "p":
+                items.append(xml.createElementNS(ns, word_name(body, "p")))
+            paragraph = items[-1]
+            prior = direct_children(paragraph, ns, "pPr")
+            props = prior[0] if prior else xml.createElementNS(ns, word_name(paragraph, "pPr"))
+            if not prior:
+                paragraph.insertBefore(props, paragraph.firstChild)
+            props.appendChild(properties)
+        for item in items:
+            body.appendChild(item)
+        if position + 1 == len(groups):
+            body.appendChild(properties)
+
+
 def make_word_runs(xml, paragraph, previous, old, segments):
     if not isinstance(segments, list) or len(segments) > 2000:
         raise VaultError("Invalid document formatting.")
@@ -224,7 +388,19 @@ def make_word_runs(xml, paragraph, previous, old, segments):
         run = xml.createElementNS(ns, word_name(paragraph, "r"))
         source_properties = direct_children(previous[index], ns, "rPr") if index is not None else []
         properties = source_properties[0].cloneNode(True) if source_properties else xml.createElementNS(ns, word_name(paragraph, "rPr"))
-        for key, kind in {**WORD_MARKS, "size": "sz", "highlight": "highlight"}.items():
+        family = segment.get("font")
+        if family is not None and family != existing.get("font"):
+            if not isinstance(family, str) or not re.fullmatch(r"[\w .-]{1,80}", family):
+                raise VaultError("Invalid Word font family.")
+            for node in direct_children(properties, ns, "rFonts"):
+                properties.removeChild(node)
+            font = xml.createElementNS(ns, word_name(paragraph, "rFonts"))
+            if not paragraph.prefix:
+                font.setAttribute("xmlns:w", ns)
+            for field in ("ascii", "hAnsi"):
+                font.setAttributeNS(ns, f"{paragraph.prefix or 'w'}:{field}", family)
+            properties.insertBefore(font, properties.firstChild)
+        for key, kind in {**WORD_MARKS, "size": "sz", "highlight": "highlight", "color": "color"}.items():
             if key not in segment or segment[key] == existing.get(key):
                 continue
             value = segment[key]
@@ -238,6 +414,10 @@ def make_word_runs(xml, paragraph, previous, old, segments):
                 if value is not None and (not isinstance(value, str) or value not in WORD_HIGHLIGHTS):
                     raise VaultError("Invalid highlight color.")
                 value = WORD_HIGHLIGHTS.get(value, "none")
+            elif key == "color":
+                if value is not None and (not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value)):
+                    raise VaultError("Invalid Word text color.")
+                value = value[1:].upper() if value is not None else "auto"
             elif key in WORD_MARKS:
                 if not isinstance(value, bool):
                     raise VaultError("Invalid Word text style.")

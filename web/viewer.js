@@ -1,4 +1,8 @@
-import {readRuns, renderRuns, wordDraft} from "./material-format.js";
+import {pasteMaterial, readRuns, renderRuns, wordDraft} from "./material-format.js";
+import {materialChanges, materialLayout, openMaterialReview} from "./material-review.js";
+import {openMaterialHistory} from "./material-history.js";
+import {openWordStructure} from "./word-structure.js";
+import {openPdfStudio} from "./pdf-studio.js";
 import {AttachmentMarkup} from "./attachment-markup.js";
 import {CanvasBoard} from "./canvas-board.js";
 import {MindMapBoard} from "./mind-map.js";
@@ -330,8 +334,22 @@ export class FileViewer {
       const editPage = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
       const editPdfText = el("button", "Edit PDF text");
       const recognizePdf = el("button", "Recognize scan");
+      const pdfPages = el("button", "Pages");
+      const wordStructure = el("button", "Tables and sections");
+      const history = el("button", "Compare and versions");
       const savePage = el("button", "Save changes");
       const cancelPage = el("button", "Cancel");
+      const review = el("button", "Review changes");
+      const lockLabel = el("label", "Lock layout");
+      const lock = el("input");
+      lock.type = "checkbox";
+      lockLabel.prepend(lock);
+      lock.addEventListener("change", () => { edit.lockLayout = lock.checked; });
+      const pasteLabel = el("label", "Keep paste formatting");
+      const pasteStyle = el("input");
+      pasteStyle.type = "checkbox";
+      pasteLabel.prepend(pasteStyle);
+      pasteStyle.addEventListener("change", () => { edit.pasteFormat = pasteStyle.checked; });
       const alternatives = el("details");
       alternatives.className = "document-file-actions";
       const more = el("summary", "File actions");
@@ -341,18 +359,21 @@ export class FileViewer {
       const save = el("button", "Save edits to vault");
       alternatives.append(more, actions);
       actions.append(open, save, upload);
-      const controls = [editPage, editPdfText, recognizePdf, savePage, cancelPage, open, save, upload];
+      const controls = [editPage, editPdfText, recognizePdf, pdfPages, wordStructure, history, savePage, cancelPage, review, lock, pasteStyle, open, save, upload];
       const supportsEditing = suffix === "docx" || suffix === "pdf" || TEXT.has(suffix);
-      for (const control of controls) control.type = "button";
+      for (const control of controls) if (control.tagName === "BUTTON") control.type = "button";
       savePage.className = "primary";
       open.hidden = !info.native;
       save.hidden = !info.workingCopy;
 
       const updateControls = () => {
         editPage.hidden = !supportsEditing || Boolean(edit.draft);
-        editPdfText.hidden = recognizePdf.hidden = suffix !== "pdf" || Boolean(edit.draft);
-        editPage.disabled = editPdfText.disabled = recognizePdf.disabled = !session.ready || Boolean(edit.pending);
+        editPdfText.hidden = recognizePdf.hidden = pdfPages.hidden = suffix !== "pdf" || Boolean(edit.draft);
+        history.hidden = !["pdf", "docx"].includes(suffix) || Boolean(edit.draft);
+        wordStructure.hidden = suffix !== "docx" || Boolean(edit.draft);
+        editPage.disabled = editPdfText.disabled = recognizePdf.disabled = pdfPages.disabled = wordStructure.disabled = history.disabled = !session.ready || Boolean(edit.pending);
         savePage.hidden = cancelPage.hidden = !edit.draft;
+        review.hidden = lockLabel.hidden = pasteLabel.hidden = !edit.draft?.review;
         alternatives.hidden = Boolean(edit.draft);
       };
       edit.updateControls = updateControls;
@@ -413,6 +434,21 @@ export class FileViewer {
         if (edit.draft && session.markup) session.markup.open.hidden = true;
         if (edit.draft) message.textContent = "Review the recognized text before saving.";
       });
+      click(pdfPages, async () => {
+        await session.markup?.flush();
+        session.markup?.setMode(null);
+        await openPdfStudio(this, session, reload);
+      });
+      click(history, async () => {
+        await session.markup?.flush();
+        session.markup?.setMode(null);
+        await openMaterialHistory(this, session, reload);
+      });
+      click(wordStructure, async () => {
+        await session.markup?.flush();
+        session.markup?.setMode(null);
+        openWordStructure(this, session, reload);
+      });
       if (suffix === "docx") this.container.addEventListener("click", event => {
         const paragraph = event.target.closest("[data-word-editable]");
         if (!paragraph || !session.ready || edit.draft || session.markup?.mode || !getSelection()?.isCollapsed) return;
@@ -437,6 +473,14 @@ export class FileViewer {
       edit.commit = () => edit.draft ? execute(() => finish(true)) : edit.pending;
       click(savePage, () => finish(true));
       click(cancelPage, () => finish(false));
+      click(review, () => {
+        const result = edit.draft?.review?.();
+        if (!result) return;
+        openMaterialReview(...result, {signal,
+          accept: () => void execute(() => finish(true))?.catch(() => {}),
+          reject: () => void execute(() => finish(false))?.catch(() => {}),
+        });
+      });
       click(open, async () => {
         await this.request(url, {body: {action: "open"}, signal});
         if (this.active !== session) return;
@@ -457,7 +501,8 @@ export class FileViewer {
         })?.catch(() => {});
       });
       updateControls();
-      this.editHost.replaceChildren(editPage, editPdfText, recognizePdf, savePage, cancelPage, alternatives, filePicker, message);
+      this.editHost.replaceChildren(editPage, editPdfText, recognizePdf, pdfPages, wordStructure, history, lockLabel, pasteLabel,
+        review, savePage, cancelPage, alternatives, filePicker, message);
     } catch (error) {
       if (this.active === session) {
         message.textContent = error.message;
@@ -471,6 +516,8 @@ export class FileViewer {
     const documentPage = this.container.querySelector(".word-page");
     if (!documentPage?.querySelector("[data-word-editable]")) throw new Error("Open this Word layout in the desktop editor.");
     const initial = documentPage.cloneNode(true);
+    const initialLayout = materialLayout(documentPage);
+    const initialChanges = materialChanges(documentPage);
     const changes = wordDraft(documentPage, session.wordRuns);
     const {signal} = session.abort;
     documentPage.contentEditable = "true";
@@ -500,17 +547,17 @@ export class FileViewer {
       }
     };
     documentPage.addEventListener("beforeinput", protect);
-    const paste = event => {
-      if (!event.clipboardData || event.defaultPrevented) return;
-      event.preventDefault();
-      document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
-    };
+    const paste = event => pasteMaterial(event, {formatted: session.edit.pasteFormat});
     documentPage.addEventListener("paste", paste);
     session.edit.draft = {
+      review: () => [initialChanges, materialChanges(documentPage)],
       save: () => {
         const paragraphs = changes();
+        if (session.edit.lockLayout && JSON.stringify(initialLayout) !== JSON.stringify(materialLayout(documentPage))) {
+          throw new Error("The change moves content outside the locked Word layout.");
+        }
         return paragraphs.length ? this.request(session.path + "?view=docx-edit", {
-          body: {checksum: session.edit.checksum, rich: true, paragraphs}, signal,
+          body: {checksum: session.edit.checksum, rich: true, paragraphs, lockLayout: Boolean(session.edit.lockLayout)}, signal,
         }) : null;
       },
       finish: async commit => {
@@ -620,13 +667,10 @@ export class FileViewer {
     surface.addEventListener("beforeinput", event => {
       if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") event.preventDefault();
     });
-    surface.addEventListener("paste", event => {
-      if (!event.clipboardData) return;
-      event.preventDefault();
-      document.execCommand("insertText", false, event.clipboardData.getData("text/plain").replace(/[\r\n\t]+/g, " "));
-    });
+    surface.addEventListener("paste", event => pasteMaterial(event, {formatted: session.edit.pasteFormat, singleLine: true}));
     stage.classList.add("pdf-content-active");
     stage.append(canvas, surface);
+    const initialChanges = materialChanges(surface);
     if (session.pager) session.pager.hidden = true;
     const syncScale = () => surface.style.setProperty("--material-scale", .75 * viewport.scale * stage.clientWidth / viewport.width);
     const observer = new ResizeObserver(syncScale);
@@ -636,6 +680,7 @@ export class FileViewer {
     signal.addEventListener("abort", remove, {once: true});
     let updated = false;
     session.edit.draft = {
+      review: () => [initialChanges, materialChanges(surface)],
       save: async () => {
         const blocks = new Map([...surface.querySelectorAll("[data-pdf-id]")].map(node => [Number(node.dataset.pdfId), node]));
         const changes = [...originals].flatMap(([id, baseline]) => {
@@ -644,7 +689,8 @@ export class FileViewer {
           return JSON.stringify(parts) === JSON.stringify(baseline) ? [] : [{id, runs: parts}];
         });
         if (!changes.length) return null;
-        const result = await this.request(url, {body: {checksum, runs: changes, recognition}, signal});
+        const result = await this.request(url, {body: {checksum, runs: changes, recognition,
+          lockLayout: Boolean(session.edit.lockLayout)}, signal});
         updated = result.changed;
         return result;
       },
@@ -806,8 +852,9 @@ export class FileViewer {
     await change(session.pageNumber);
   }
 
-  previewTable(rows, wordRows, session, spans) {
+  previewTable(rows, wordRows, session, spans, tableId) {
     const table = el("table");
+    if (Number.isInteger(tableId)) table.dataset.wordTable = tableId;
     const body = el("tbody");
     for (const [index, row] of rows.entries()) {
       const line = el("tr");
@@ -818,7 +865,7 @@ export class FileViewer {
         if (size?.colSpan > 1) cell.colSpan = size.colSpan;
         const paragraphs = wordRows?.[index]?.[column];
         if (paragraphs?.length) cell.append(...paragraphs.map(block => block.rows
-          ? this.previewTable(block.rows, block.cells, session, block.spans) : this.officeParagraph(block, session)));
+          ? this.previewTable(block.rows, block.cells, session, block.spans, block.wordTable) : this.officeParagraph(block, session)));
         else cell.textContent = value;
         return cell;
       }));
@@ -884,7 +931,7 @@ export class FileViewer {
       const images = [];
       const renderBlocks = (container, blocks) => {
         for (const block of blocks) {
-          if (block.rows) container.append(this.previewTable(block.rows, block.cells, session, block.spans));
+          if (block.rows) container.append(this.previewTable(block.rows, block.cells, session, block.spans, block.wordTable));
           else if (block.image) {
             const figure = el("img");
             figure.alt = "Image from the document";
@@ -969,11 +1016,13 @@ export class FileViewer {
     const page = await session.document.getPage(session.pageNumber);
     if (this.active !== session || sequence !== session.pageSequence) return;
     const size = page.getViewport({scale: 1});
-    const ratio = Math.min(devicePixelRatio || 1, 2);
     const width = Math.max(200, this.container.clientWidth - 35);
-    const scale = Math.min(width * ratio / size.width, 3000 / size.width, 4000 / size.height);
+    const displayScale = width / size.width;
+    const scale = Math.min(displayScale * Math.min(devicePixelRatio || 1, 3),
+      6144 / size.width, 6144 / size.height, Math.sqrt(20_000_000 / (size.width * size.height)));
     const viewport = page.getViewport({scale});
     const canvas = el("canvas");
+    canvas.style.inlineSize = Math.min(width, size.width * scale) + "px";
     canvas.width = Math.max(1, Math.ceil(viewport.width));
     canvas.height = Math.max(1, Math.ceil(viewport.height));
     canvas.setAttribute("aria-label", `PDF, page ${session.pageNumber}`);

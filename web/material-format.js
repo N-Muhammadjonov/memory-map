@@ -2,6 +2,74 @@
 const paragraphTags = "p,h1,h2,h3,h4,h5,h6,div";
 const marks = ["bold", "italic", "underline", "strike"];
 
+export function textColor(value) {
+  if (/^#[\da-f]{6}$/i.test(value)) return value.toLowerCase();
+  const components = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i.exec(value);
+  if (!components || components.slice(1).some(channel => Number(channel) > 255)) return null;
+  return "#" + components.slice(1).map(channel => Number(channel).toString(16).padStart(2, "0")).join("");
+}
+
+function fontFamily(value) {
+  const name = String(value || "").split(",", 1)[0].trim().replace(/^['"]|['"]$/g, "");
+  return /^[\p{L}\p{N}_ .-]{1,80}$/u.test(name) ? name : null;
+}
+
+export function materialStyle(selection) {
+  const node = selection.anchorNode;
+  const element = node?.nodeType === 1 ? node : node?.parentElement;
+  if (!element) return null;
+  const style = element.ownerDocument.defaultView.getComputedStyle(element);
+  return {
+    font: fontFamily(element.closest("[data-mm-font]")?.dataset.mmFont),
+    color: textColor(style.color), size: Math.round(parseFloat(style.fontSize) * 1.5) / 2,
+    bold: Number(style.fontWeight) >= 600, italic: style.fontStyle !== "normal",
+    underline: Boolean(element.closest("u")) || style.textDecorationLine.includes("underline"),
+    strike: Boolean(element.closest("s,strike,del")) || style.textDecorationLine.includes("line-through"),
+    highlight: element.closest("mark")?.dataset.hl || null,
+  };
+}
+
+export function pasteMaterial(event, {formatted = false, singleLine = false} = {}) {
+  if (!event.clipboardData || event.defaultPrevented) return;
+  event.preventDefault();
+  const plain = event.clipboardData.getData("text/plain");
+  const source = formatted && event.clipboardData.getData("text/html");
+  if (!source || source.length > 400000) {
+    document.execCommand("insertText", false, singleLine ? plain.replace(/[\r\n\t]+/g, " ") : plain);
+    return;
+  }
+  const parsed = new DOMParser().parseFromString(source, "text/html");
+  const output = document.createElement("div");
+  const copy = (node, parent) => {
+    if (node.nodeType === 3) {
+      parent.append(document.createTextNode(singleLine ? node.data.replace(/[\r\n\t]+/g, " ") : node.data));
+      return;
+    }
+    if (node.nodeType !== 1 || node.matches("script,style,iframe,object,svg,math,template")) return;
+    if (node.matches("br")) {
+      parent.append(singleLine ? document.createTextNode(" ") : document.createElement("br"));
+      return;
+    }
+    const block = node.matches("p,div,li,h1,h2,h3,h4,h5,h6,blockquote");
+    const tag = node.matches("strong,b,em,i,u,s,strike,del") ? node.localName : block && !singleLine ? "p" : "span";
+    const target = document.createElement(tag);
+    const color = textColor(node.style.color || node.getAttribute("color"));
+    if (color) target.style.color = color;
+    if (node.style.fontWeight === "bold" || Number(node.style.fontWeight) >= 600) target.style.fontWeight = "700";
+    if (/^(italic|oblique)$/.test(node.style.fontStyle)) target.style.fontStyle = "italic";
+    const decoration = node.style.textDecorationLine || node.style.textDecoration;
+    if (/^(?:underline|line-through)(?: (?:underline|line-through))?$/.test(decoration)) target.style.textDecoration = decoration;
+    const size = /^(\d{1,2}(?:\.5)?)pt$/.exec(node.style.fontSize);
+    if (size && Number(size[1]) >= 6 && Number(size[1]) <= 96) target.dataset.mmSize = size[1];
+    node.childNodes.forEach(child => copy(child, target));
+    if (target.hasChildNodes()) parent.append(target);
+    if (block && singleLine) parent.append(document.createTextNode(" "));
+  };
+  parsed.body.childNodes.forEach(node => copy(node, output));
+  if (output.textContent.trim()) document.execCommand("insertHTML", false, output.innerHTML);
+  else document.execCommand("insertText", false, singleLine ? plain.replace(/[\r\n\t]+/g, " ") : plain);
+}
+
 export function materialRoot(node) {
   const element = node?.nodeType === 1 ? node : node?.parentElement;
   return element?.closest("[data-attachment-editor]") || null;
@@ -30,6 +98,11 @@ export function renderRuns(node, runs, paragraphId) {
       continue;
     }
     if (run.link) span.classList.add("word-linked-text");
+    if (textColor(run.color)) span.style.color = run.color;
+    if (fontFamily(run.font)) {
+      span.dataset.mmFont = run.font;
+      span.style.fontFamily = `"${run.font}", sans-serif`;
+    }
     if (run.bold !== undefined) span.style.fontWeight = run.bold ? "700" : "400";
     if (run.italic !== undefined) span.style.fontStyle = run.italic ? "italic" : "normal";
     if (run.underline || run.strike) span.style.textDecoration = [run.underline && "underline", run.strike && "line-through"].filter(Boolean).join(" ");
@@ -82,6 +155,10 @@ export function readRuns(paragraph, paragraphId, baseline = new Map()) {
     if (node.matches("u")) state.underline = true;
     if (node.matches("s,strike,del")) state.strike = true;
     if (node.matches("mark")) state.highlight = node.dataset.hl || "yellow";
+    const color = textColor(node.style.color || node.getAttribute("color"));
+    if (color) state.color = color;
+    const font = fontFamily(node.dataset.mmFont || node.style.fontFamily || node.getAttribute("face"));
+    if (font) state.font = font;
     const {fontWeight, fontStyle, textDecorationLine, textDecoration, fontSize} = node.style;
     if (fontWeight) state.bold = fontWeight === "bold" || Number(fontWeight) >= 600;
     if (fontStyle) state.italic = /italic|oblique/.test(fontStyle);
@@ -100,6 +177,7 @@ export function readRuns(paragraph, paragraphId, baseline = new Map()) {
     const original = baseline.get(run.source);
     if (original?.size !== undefined && run.size === undefined) run.size = null;
     if (original?.highlight && !run.highlight) run.highlight = null;
+    if (original?.color && !run.color) run.color = null;
     for (const mark of marks) {
       if (original?.[mark] === true && run[mark] === undefined) run[mark] = false;
     }

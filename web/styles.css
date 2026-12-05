@@ -1591,6 +1591,9 @@ input.prop-date:hover, input.prop-date:focus { border-color: var(--border); back
   border-color: var(--accent); background: var(--accent-soft); color: var(--text);
 }
 .markup-controls input[type="color"] { padding: 2px; inline-size: 33px; block-size: 32px; }
+.markup-swatches { display: flex; gap: 4px; align-items: center; }
+.markup-swatches[hidden] { display: none; }
+.markup-swatches button { inline-size: 24px; block-size: 24px; padding: 0; border: 1px solid var(--border); border-radius: 50%; }
 .markup-controls input[type="range"] { inline-size: 88px; padding: 0; accent-color: var(--accent); }
 .markup-controls textarea { flex: 1 0 100%; max-inline-size: 420px; min-block-size: 48px; }
 .markup-status { font-size: .75rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -1778,12 +1781,12 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .markup-fixed:has(.word-page) { inline-size: min(740px, 100%); }
 .word-page.word-sectioned {
   display: grid; justify-items: center; gap: 14px; inline-size: 100%; min-block-size: 0;
-  padding: 0; border: 0; background: transparent;
+  padding: 0; border: 0; background: transparent; color: #202828;
 }
 .word-sheet { box-sizing: border-box; inline-size: 100%; }
 .word-sheet-continuous { margin-block-start: -14px; border-block-start: 0; }
 .word-page p { margin: 0 0 10px; min-block-size: 1.35em; white-space: pre-wrap; }
-.word-page :is(h1, h2, h3, h4, h5, h6) { margin: 16px 0 8px; }
+.word-page :is(h1, h2, h3, h4, h5, h6) { margin: 16px 0 8px; color: inherit; }
 .word-page td { border-color: #c2cdc6; }
 .word-page .word-page-break { break-before: page; margin-block-start: 2.5em; }
 .word-inline-object img, .word-sheet > img { max-inline-size: 100%; block-size: auto; vertical-align: middle; }
@@ -1793,6 +1796,11 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
 .word-page[data-attachment-editor]:focus-visible { box-shadow: 0 0 0 1px #8cb3a4; }
 .word-page [contenteditable="false"] { cursor: default; }
 .note-highlight mark, [data-attachment-editor] mark, .word-page mark { color: #1a2523; background: #ffeb70; }
+.material-colors { position: relative; }
+body:not(:has([data-attachment-editor])) .material-colors { display: none; }
+.material-colors > summary { cursor: pointer; padding: 4px 6px; list-style: none; }
+.material-swatches { position: absolute; inset-block-start: 100%; z-index: 25; inset-inline-start: 0;
+  display: grid; gap: 3px; inline-size: max-content; padding: 6px; border: 1px solid var(--border); background: var(--surface); border-radius: 8px; }
 [data-attachment-editor] mark[data-hl="green"], .word-page mark[data-hl="green"] { background: #bbf7d0; }
 [data-attachment-editor] mark[data-hl="blue"], .word-page mark[data-hl="blue"] { background: #bfdbfe; }
 [data-attachment-editor] mark[data-hl="pink"], .word-page mark[data-hl="pink"] { background: #fbcfe8; }
@@ -1805,6 +1813,21 @@ span.cover-preview { border-bottom: 1px dashed var(--border); }
   min-width: 0.5em;
 }
 .pdf-content-editor ::selection { background: #b7d6f7; color: #18222c; }
+.pdf-studio { inline-size: min(760px, 95vw); max-block-size: 88dvh; }
+.pdf-studio-grid { max-block-size: 55dvh; overflow: auto; display: grid; gap: 10px; padding: 8px 0;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); }
+.pdf-studio-grid article { display: grid; gap: 6px; align-content: start; border: 1px solid var(--border); padding: 8px; border-radius: 8px; }
+.pdf-studio-grid canvas { inline-size: 100%; block-size: 135px; object-fit: contain; }
+.pdf-studio-grid article div { display: flex; flex-wrap: wrap; gap: 4px; }
+.pdf-studio-grid button { font-size: .73rem; }
+.material-review { inline-size: min(820px, 95vw); }
+.material-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: 10px; gap: 6px;
+  max-block-size: 60dvh; overflow: auto; }
+.material-review-grid div { white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 4px; padding: 6px; }
+.material-review-grid div:nth-of-type(odd) { border-inline-start: 3px solid #ef4444; }
+.material-review-grid div:nth-of-type(even) { border-inline-start: 3px solid #22c55e; }
+.material-review-grid small { display: block; color: var(--muted); }
+.word-structure-options { display: flex; flex-wrap: wrap; gap: 8px; padding-block: 12px; }
 
 .word-page ::selection { background: #cde9de; color: #172a24; }
 .document-source-editor { display: block; inline-size: 100%; min-block-size: 230px; resize: vertical; font-family: var(--mono); }

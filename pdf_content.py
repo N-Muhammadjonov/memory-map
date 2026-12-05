@@ -6,6 +6,7 @@ import ctypes
 import io
 import json
 import math
+import re
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
@@ -20,6 +21,88 @@ PDF_LOCK = RLock()
 FONT_DIRECTORY = Path(__file__).resolve().parent / "web" / "pdf" / "standard_fonts"
 PALETTE = {"yellow": (255, 235, 112), "green": (187, 247, 208),
            "blue": (191, 219, 254), "pink": (251, 207, 232)}
+
+
+def pdf_comparison_text(data):
+    try:
+        import pypdfium2 as pdf
+    except ImportError as error:
+        raise VaultError("PDF comparison is available in the desktop app.", 415) from error
+    with PDF_LOCK:
+        try:
+            with pdf.PdfDocument(data) as document:
+                sections = []
+                remaining = 120_000
+                for index in range(min(len(document), 100)):
+                    with closing(document[index]) as page, closing(page.get_textpage()) as text:
+                        extracted = text.get_text_range(0, min(remaining, text.count_chars())) if text.count_chars() else ""
+                        sections.append(f"Page {index + 1}\n{extracted}")
+                        remaining -= len(extracted)
+                    if remaining <= 0:
+                        break
+                return "\n\n".join(sections)
+        except pdf.PdfiumError as error:
+            raise VaultError("This PDF could not be read for comparison.", 422) from error
+
+
+def edit_pdf_pages(data, plan, annexes=(), *, extract=False):
+    try:
+        import pypdfium2 as pdf
+        from pypdfium2 import raw
+    except ImportError as error:
+        raise VaultError("PDF page editing is available in the desktop app.", 415) from error
+    if not isinstance(plan, list) or not 0 < len(plan) <= 600:
+        raise VaultError("Keep or select at least one PDF page.")
+    with PDF_LOCK:
+        try:
+            with pdf.PdfDocument(data) as source:
+                if raw.FPDF_GetSignatureCount(source):
+                    raise VaultError("Signed PDFs are read-only in the page studio.", 415)
+                order, rotations = [], {}
+                for entry in plan:
+                    page = entry.get("page") if isinstance(entry, dict) else None
+                    turn = entry.get("rotate", 0) if isinstance(entry, dict) else None
+                    if type(page) is not int or page in rotations or not 1 <= page <= len(source) or type(turn) is not int or turn not in (0, 90, 180, 270):
+                        raise VaultError("Invalid or repeated PDF page in the page studio.")
+                    order.append(page - 1)
+                    rotations[page] = turn
+                page_map = {page + 1: (index + 1, rotations[page + 1]) for index, page in enumerate(order)}
+                if extract:
+                    with pdf.PdfDocument.new() as output:
+                        output.import_pages(source, pages=order)
+                        return page_studio_bytes(pdf, raw, output, page_map, annexes), page_map
+                current = list(range(len(source)))
+                for target, index in enumerate(order):
+                    old = current.index(index)
+                    if old != target:
+                        selected = (ctypes.c_int * 1)(old)
+                        if not raw.FPDF_MovePages(source, selected, 1, target):
+                            raise VaultError("Could not move this PDF page.", 422)
+                        current.insert(target, current.pop(old))
+                for index in range(len(current) - 1, len(order) - 1, -1):
+                    source.del_page(index)
+                return page_studio_bytes(pdf, raw, source, page_map, annexes), page_map
+        except pdf.PdfiumError as error:
+            raise VaultError("This PDF could not be processed in the page studio.", 422) from error
+
+
+def page_studio_bytes(pdf, raw, document, page_map, annexes):
+    for index, turn in page_map.values():
+        if turn:
+            with closing(document[index - 1]) as page:
+                page.set_rotation((page.get_rotation() + turn) % 360)
+    for contents in annexes:
+        with pdf.PdfDocument(contents) as annex:
+            if raw.FPDF_GetSignatureCount(annex):
+                raise VaultError("A signed PDF cannot be merged in the page studio.", 415)
+            if len(document) + len(annex) > 600:
+                raise VaultError("The page studio supports up to 600 output pages.", 413)
+            document.import_pages(annex)
+    stream = io.BytesIO()
+    document.save(stream)
+    if stream.tell() > MAX_ATTACHMENT:
+        raise VaultError("The edited PDF exceeds the attachment limit.", 413)
+    return stream.getvalue()
 
 
 @contextmanager
@@ -192,6 +275,7 @@ def pdf_text_segments(value):
         size = item.get("size")
         if (not isinstance(text, str) or len(text) > 4000 or any(ord(ch) < 32 or 0xD800 <= ord(ch) <= 0xDFFF for ch in text)
                 or (size is not None and (type(size) not in {float, int} or not 6 <= size <= 96))
+                or (item.get("color") is not None and (not isinstance(item["color"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", item["color"])))
                 or (item.get("highlight") is not None and (not isinstance(item["highlight"], str) or item["highlight"] not in PALETTE))
                 or any(key in item and type(item[key]) is not bool for key in ("bold", "italic", "underline", "strike"))):
             raise VaultError("Enter single-line PDF text with a valid text style.")
@@ -223,13 +307,14 @@ def append_rect(raw, page, left, bottom, width, height, color):
     raw.FPDFPage_InsertObject(page, rect)
 
 
-def build_text(raw, document, page, original, scripts, fonts):
+def build_text(raw, document, page, original, scripts, fonts, *, lock_layout=False):
     x, baseline = original["x"], original["baseline"]
-    color = tuple(int(original["color"][start:start + 2], 16) for start in (1, 3, 5))
     for item in scripts:
         if not item["text"]:
             continue
         size = item.get("size") or original["size"]
+        hex_color = item.get("color") or original["color"]
+        color = tuple(int(hex_color[start:start + 2], 16) for start in (1, 3, 5))
         bold = item.get("bold", original.get("bold", False))
         italic = item.get("italic", original.get("italic", False))
         font = marked_font(raw, document, fonts, bold, italic)
@@ -248,6 +333,8 @@ def build_text(raw, document, page, original, scripts, fonts):
             _, bottom, right, top = (entry.value for entry in bounds)
             if not math.isfinite(right) or right > page.get_bbox()[2] + 1:
                 raise VaultError("The edited text extends off the PDF page. Decrease its size or shorten it.", 422)
+            if lock_layout and (right > original["box"][2] + 1 or bottom < original["box"][1] - 1 or top > original["box"][3] + 1):
+                raise VaultError("The edited text does not fit inside the locked PDF text box.", 422)
             width = max(0, right - x)
             if width <= 0:
                 raise VaultError("This text cannot be represented in the PDF editing font.", 422)
@@ -264,7 +351,7 @@ def build_text(raw, document, page, original, scripts, fonts):
                 raw.FPDFPageObj_Destroy(text)
 
 
-def edit_pdf_content(data, number, changes, *, scan=False, recognition=None):
+def edit_pdf_content(data, number, changes, *, scan=False, recognition=None, lock_layout=False):
     if not isinstance(changes, list) or not 0 < len(changes) <= MAX_RUNS:
         raise VaultError("Select PDF text to edit.")
     with open_page(data, number) as (pdf, raw, document, page):
@@ -294,7 +381,7 @@ def edit_pdf_content(data, number, changes, *, scan=False, recognition=None):
                 if text_object is not None:
                     page.remove_obj(text_object)
                     text_object.close()
-                build_text(raw, document, page, original, segments, fonts)
+                build_text(raw, document, page, original, segments, fonts, lock_layout=lock_layout)
             page.gen_content()
             output = io.BytesIO()
             document.save(output)

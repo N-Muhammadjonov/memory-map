@@ -102,15 +102,55 @@ function overlaps(a, b) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
 
+function labelGrid(cellSize = 64) {
+  const cells = new Map();
+  function* keys(box) {
+    for (let y = Math.floor(box.top / cellSize); y <= Math.floor(box.bottom / cellSize); y++) {
+      for (let x = Math.floor(box.left / cellSize); x <= Math.floor(box.right / cellSize); x++) yield `${x},${y}`;
+    }
+  }
+  return {
+    add(box) {
+      for (const key of keys(box)) {
+        const cell = cells.get(key) || [];
+        cell.push(box);
+        cells.set(key, cell);
+      }
+    },
+    intersects(box) {
+      for (const key of keys(box)) if (cells.get(key)?.some(other => overlaps(box, other))) return true;
+      return false;
+    },
+  };
+}
+
 function seed(value) {
   let hash = 2166136261;
   for (const ch of value) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
   return hash >>> 0;
 }
 
-function shorten(text, limit = 24) {
-  const chars = Array.from(text || "");
-  return chars.length > limit ? chars.slice(0, limit).join("") + "…" : (text || "");
+function wrapLabel(context, title, maxWidth) {
+  const lines = [];
+  let line = "";
+  for (const word of (title || "").trim().split(/\s+/u)) {
+    const next = line ? line + " " + word : word;
+    if (context.measureText(next).width <= maxWidth) {
+      line = next;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = "";
+    for (const letter of word) {
+      if (line && context.measureText(line + letter).width > maxWidth) {
+        lines.push(line);
+        line = "";
+      }
+      line += letter;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -291,7 +331,7 @@ export class NoteGraph {
     this.pan = [0, 0];
     this.basis = orientation();
     this.orbit(-0.14, -0.10);
-    this.showLabels = false;
+    this.showLabels = true;
     this.autoFit = true;
     this.scale = 1;
     this.fitScale = 1;
@@ -946,70 +986,74 @@ export class NoteGraph {
       }
     }
 
-    this.drawLabels(isHoverActive ? highlighted : null, neighbors, palette);
+    this.drawLabels(isHoverActive ? highlighted : null, palette);
     ctx.globalAlpha = 1;
   }
 
-  drawLabels(highlighted, neighbors, palette) {
+  drawLabels(highlighted, palette) {
     const {context: ctx, width, height} = this;
     this.labelHits = [];
-    if (!this.projected.length) return;
+    if (!this.projected.length || width < 40 || height < 40) return;
 
-    const zoomedIn = this.scale >= this.fitScale * 1.42;
-    let candidates = [];
-
-    if (highlighted) {
-      const focusNode = this.projected.find(p => p.id === highlighted);
-      if (focusNode) candidates.push({point: focusNode, primary: true});
-      if (this.focusedNode || this.showLabels || zoomedIn) {
-        const related = this.projected.filter(point => point.id !== highlighted && neighbors.has(point.id))
-          .sort((a, b) => Number(b.isHub) - Number(a.isHub) || b.degree - a.degree);
-        for (const point of related.slice(0, this.showLabels ? 60 : 16)) candidates.push({point, primary: false});
-      }
-    } else if (this.pathNodes) {
-      for (const p of this.projected) {
-        if (this.pathNodes.has(p.id)) candidates.push({point: p, primary: true});
-      }
-    } else if (this.showLabels || zoomedIn) {
-      const sorted = [...this.projected].sort((a, b) => Number(b.isHub) - Number(a.isHub) || b.degree - a.degree);
-      for (const p of sorted.slice(0, this.showLabels ? 80 : 26)) {
-        candidates.push({point: p, primary: p.isHub});
-      }
-    } else {
-      const hubs = this.projected.filter(p => p.isHub).sort((a, b) => b.degree - a.degree);
-      for (const p of hubs) candidates.push({point: p, primary: false});
-    }
-
-    if (!candidates.length) return;
-
-    const occupied = [];
+    const priority = point => point.id === this.selected ? 4 : point.id === this.focusedNode ? 3 :
+      point.id === highlighted ? 2 : this.pathNodes?.has(point.id) ? 1 : 0;
+    const visible = this.projected.filter(point =>
+      point.x + point.radius >= 0 && point.x - point.radius <= width &&
+      point.y + point.radius >= 0 && point.y - point.radius <= height);
+    const candidates = visible.filter(point => this.showLabels || point.isHub || priority(point))
+      .sort((a, b) => priority(b) - priority(a) || Number(b.isHub) - Number(a.isHub) || b.degree - a.degree);
+    const spheres = labelGrid(), occupied = labelGrid();
+    for (const point of visible) spheres.add({left: point.x - point.radius - 2, right: point.x + point.radius + 2,
+      top: point.y - point.radius - 2, bottom: point.y + point.radius + 2});
+    const labels = this.labelGeometry ||= new Map();
+    if (labels.size > 3000) labels.clear();
     ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-
-    for (const {point, primary} of candidates) {
-      const fontSize = primary ? 13 : point.isHub ? 12 : 10;
-      ctx.font = `${primary || point.isHub ? 550 : 400} ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
-      const title = this.mode !== "3d" && point.isHub && !highlighted && !this.pathNodes ? point.topicLabel || point.title : point.title;
-      const text = shorten(title, primary ? 36 : 26);
-      const tw = ctx.measureText(text).width;
-      const x = point.x;
-      const y = this.mode === "3d" ? point.y + point.radius + fontSize + 6 : point.y - point.radius - 6;
-      const box = {left: x - tw / 2 - 8, right: x + tw / 2 + 8, top: y - fontSize - 5, bottom: y + 3};
-
-      if (box.left < 6 || box.right > width - 6 || box.top < 6 || box.bottom > height - 52 ||
-          occupied.some(o => overlaps(box, o))) {
-        continue;
+    ctx.textBaseline = "middle";
+    for (const point of candidates) {
+      const primary = priority(point) > 0;
+      const size = primary ? 13 : point.isHub ? 12 : 11;
+      const lineHeight = size + 3;
+      ctx.font = `${primary || point.isHub ? 620 : 500} ${size}px -apple-system, BlinkMacSystemFont, "Inter", sans-serif`;
+      const maxWidth = Math.min(width - 24, primary ? 340 : 185);
+      const cacheKey = `${ctx.font}:${maxWidth}:${point.title}`;
+      let label = labels.get(cacheKey);
+      if (!label) {
+        const lines = wrapLabel(ctx, point.title, maxWidth);
+        label = {lines, halfWidth: Math.max(0, ...lines.map(line => ctx.measureText(line).width)) / 2 + 6};
+        labels.set(cacheKey, label);
       }
-      occupied.push(box);
-      this.labelHits.push({point, ...box});
-
-      ctx.globalAlpha = primary || point.isHub ? 0.96 : 0.82;
-      if (this.mode !== "3d" && (point.isHub || primary)) {
-        ctx.fillStyle = palette.bg;
-        ctx.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+      const {lines, halfWidth} = label;
+      if (!lines.length) continue;
+      const boxHeight = lineHeight * lines.length + 6;
+      const bottom = Math.min(height - 6, point.y - point.radius - 5);
+      const center = Math.max(halfWidth + 6, Math.min(width - halfWidth - 6, point.x));
+      let placement;
+      for (const shift of [0, -1, 1, -2, 2, -3, 3]) {
+        const y = bottom - Math.abs(shift) * (boxHeight + 3);
+        if (y - boxHeight < 4) continue;
+        for (const offset of shift ? [shift * 20, 0] : [0, -24, 24, -48, 48]) {
+          const x = Math.max(halfWidth + 6, Math.min(width - halfWidth - 6, center + offset));
+          const box = {left: x - halfWidth, right: x + halfWidth, top: y - boxHeight, bottom: y};
+          if (!occupied.intersects(box) && !spheres.intersects(box)) {
+            placement = {x, ...box};
+            break;
+          }
+        }
+        if (placement) break;
       }
-      ctx.fillStyle = primary || point.isHub ? palette.labelPrimary : palette.labelSecondary;
-      ctx.fillText(text, x, y);
+      if (!placement && primary && bottom - boxHeight >= 4) {
+        const box = {x: center, left: center - halfWidth, right: center + halfWidth, top: bottom - boxHeight, bottom};
+        if (!occupied.intersects(box)) placement = box;
+      }
+      if (!placement) continue;
+      const {x, left, right, top} = placement;
+      occupied.add(placement);
+      this.labelHits.push({point, ...placement});
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(left, top, right - left, boxHeight);
+      ctx.fillStyle = palette.labelPrimary;
+      lines.forEach((line, index) => ctx.fillText(line, x, top + 3 + lineHeight * (index + .5)));
     }
   }
 
