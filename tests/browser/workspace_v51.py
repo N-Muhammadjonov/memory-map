@@ -201,6 +201,22 @@ def check_complex_materials(page):
     expect(compare).to_contain_text("Current document")
     expect(compare.get_by_role("button", name="Restore selected version")).to_be_enabled()
     compare.get_by_role("button", name="Close").click()
+    docx.get_by_role("button", name="Edit text", exact=True).click()
+    expect(docx.get_by_label("Word document")).to_be_visible()
+    docx.get_by_label("Keep paste formatting").check()
+    page.evaluate("""() => {
+      const run = document.querySelector('.word-page [data-word-id="0"] span[data-word-run]');
+      const range = document.createRange(); range.selectNodeContents(run); range.collapse(false);
+      const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+      const data = new DataTransfer();
+      data.setData('text/plain', ' formatted excerpt');
+      data.setData('text/html', '<em style="color:#9f1239"> formatted excerpt</em>');
+      run.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+    }""")
+    docx.get_by_role("button", name="Save changes", exact=True).click()
+    expect(docx.locator(".edit-status")).to_have_text("Saved")
+    pasted = docx.locator('.word-page [data-word-id="0"] span').filter(has_text="formatted excerpt").last
+    assert pasted.evaluate("element => getComputedStyle(element).color") == "rgb(159, 18, 57)"
     if not (sys.platform == "darwin" or shutil.which("tesseract")):
         return
     scan = attach_in_note(page, "scan.pdf", scanned_pdf())

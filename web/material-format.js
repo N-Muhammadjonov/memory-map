@@ -53,21 +53,40 @@ export function pasteMaterial(event, {formatted = false, singleLine = false} = {
     const block = node.matches("p,div,li,h1,h2,h3,h4,h5,h6,blockquote");
     const tag = node.matches("strong,b,em,i,u,s,strike,del") ? node.localName : block && !singleLine ? "p" : "span";
     const target = document.createElement(tag);
-    const color = textColor(node.style.color || node.getAttribute("color"));
-    if (color) target.style.color = color;
-    if (node.style.fontWeight === "bold" || Number(node.style.fontWeight) >= 600) target.style.fontWeight = "700";
-    if (/^(italic|oblique)$/.test(node.style.fontStyle)) target.style.fontStyle = "italic";
-    const decoration = node.style.textDecorationLine || node.style.textDecoration;
-    if (/^(?:underline|line-through)(?: (?:underline|line-through))?$/.test(decoration)) target.style.textDecoration = decoration;
-    const size = /^(\d{1,2}(?:\.5)?)pt$/.exec(node.style.fontSize);
+    const declarations = Object.fromEntries((node.getAttribute("style") || "").split(";").flatMap(declaration => {
+      const colon = declaration.indexOf(":");
+      return colon > 0 ? [[declaration.slice(0, colon).trim().toLowerCase(), declaration.slice(colon + 1).trim()]] : [];
+    }));
+    const color = textColor(declarations.color || node.getAttribute("color"));
+    if (color) target.dataset.mmPasteColor = color;
+    const weight = declarations["font-weight"];
+    if (weight === "bold" || Number(weight) >= 600) target.dataset.mmPasteWeight = "700";
+    if (/^(italic|oblique)$/.test(declarations["font-style"])) target.dataset.mmPasteItalic = "true";
+    const decoration = declarations["text-decoration-line"] || declarations["text-decoration"];
+    if (/^(?:underline|line-through)(?: (?:underline|line-through))?$/.test(decoration)) target.dataset.mmPasteDecoration = decoration;
+    const size = /^(\d{1,2}(?:\.5)?)pt$/.exec(declarations["font-size"]);
     if (size && Number(size[1]) >= 6 && Number(size[1]) <= 96) target.dataset.mmSize = size[1];
     node.childNodes.forEach(child => copy(child, target));
     if (target.hasChildNodes()) parent.append(target);
     if (block && singleLine) parent.append(document.createTextNode(" "));
   };
   parsed.body.childNodes.forEach(node => copy(node, output));
-  if (output.textContent.trim()) document.execCommand("insertHTML", false, output.innerHTML);
-  else document.execCommand("insertText", false, singleLine ? plain.replace(/[\r\n\t]+/g, " ") : plain);
+  if (!output.textContent.trim()) {
+    document.execCommand("insertText", false, singleLine ? plain.replace(/[\r\n\t]+/g, " ") : plain);
+    return;
+  }
+  const root = materialRoot(event.target);
+  document.execCommand("insertHTML", false, output.innerHTML);
+  for (const element of root?.querySelectorAll("[data-mm-paste-color], [data-mm-paste-weight], [data-mm-paste-italic], [data-mm-paste-decoration]") || []) {
+    const color = textColor(element.dataset.mmPasteColor);
+    if (color) element.style.color = color;
+    if (element.dataset.mmPasteWeight === "700") element.style.fontWeight = "700";
+    if (element.dataset.mmPasteItalic === "true") element.style.fontStyle = "italic";
+    if (/^(?:underline|line-through)(?: (?:underline|line-through))?$/.test(element.dataset.mmPasteDecoration)) {
+      element.style.textDecoration = element.dataset.mmPasteDecoration;
+    }
+    for (const key of ["mmPasteColor", "mmPasteWeight", "mmPasteItalic", "mmPasteDecoration"]) delete element.dataset[key];
+  }
 }
 
 export function materialRoot(node) {
