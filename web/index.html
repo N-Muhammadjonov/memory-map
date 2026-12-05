@@ -102,7 +102,10 @@
         <div class="side-filter-row">
           <input id="search" type="search" maxlength="200" placeholder="Filter…" aria-label="Filter notes">
         </div>
-        <div id="filters" class="filters" aria-label="Tags"></div>
+        <details id="tag-filters" class="tag-filters" hidden>
+          <summary id="tag-filter-label">Tags</summary>
+          <div id="filters" class="filters" aria-label="Tags"></div>
+        </details>
 
         <div id="pinned-section" class="pinned-section" hidden>
           <div class="side-label" data-i18n="favorites">Favorites</div>
@@ -140,12 +143,11 @@
     <!-- Clean Main Stage -->
     <section class="stage" aria-label="Workspace">
       <header class="stage-bar">
-        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-pressed="true">◧</button>
-        <button type="button" id="nav-back" class="icon-btn" title="Back" disabled>←</button>
-        <button type="button" id="nav-forward" class="icon-btn" title="Forward" disabled>→</button>
+        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-label="Sidebar" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
+        <button type="button" id="nav-back" class="icon-btn" title="Back" aria-label="Back" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 6-6 6 6 6m-6-6h13"/></svg></button>
+        <button type="button" id="nav-forward" class="icon-btn" title="Forward" aria-label="Forward" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6 6 6-6 6m6-6H4"/></svg></button>
         <nav class="stage-tabs" aria-label="Open tabs">
           <button id="tab-map" type="button" aria-pressed="true">Graph</button>
-          <button id="tab-db" type="button" aria-pressed="false">Databases</button>
           <div class="note-tabs" id="note-tabs"></div>
           <div class="note-tab file-tab" id="file-tab" hidden>
             <button id="tab-file" type="button" aria-pressed="false">File</button>
@@ -154,17 +156,16 @@
         </nav>
         <div class="stage-right">
           <button type="button" id="focus-timer" class="ghost-btn timer-btn" title="Open Focus Timer">⏱ 25:00</button>
-          <button type="button" id="toggle-split" class="icon-btn" title="Split view: 3D graph and note" aria-label="Split view" aria-pressed="false">◫</button>
-          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false">⛶</button>
+          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4"/></svg></button>
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
           <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling and fix clear typos after Space on this device">
-            <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
+            <span data-i18n="spell-check">English spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
           </div></details>
           <button type="button" id="cycle-theme" class="ghost-btn" title="Theme: Dark / Slate / Paper">Theme</button>
-          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false">◨</button>
+          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg></button>
           <button type="button" id="emergency-lock" class="ghost-btn danger" title="Emergency lock (⌘⇧L)">Lock now</button>
           <details class="menu" id="file-menu">
             <summary class="icon-btn" title="More actions" aria-label="More actions">···</summary>
@@ -190,56 +191,97 @@
 
       <!-- Knowledge graph -->
       <section class="home" id="home-panel" aria-label="Home"></section>
-      <section class="map" id="map-panel" aria-label="Knowledge graph">
-        <canvas id="graph" tabindex="0" aria-label="3D knowledge graph"></canvas>
-        <div class="map-meta" id="graph-meta">
-          <span id="graph-count" aria-live="polite"></span>
-          <label class="sr-only" for="graph-group">Graph topic</label>
-          <select id="graph-group"><option value="">All topics</option></select>
-          <label class="sr-only" for="graph-mode">Graph view</label>
-          <select id="graph-mode">
-            <option value="3d">3D</option><option value="2d">2D</option>
-            <option value="layered">Layers</option><option value="list">List</option>
-          </select>
-        </div>
-
-        <section id="graph-list-panel" aria-label="Graph nodes" hidden>
-          <ul id="graph-list" class="compact-list"></ul>
-          <button id="graph-list-more" type="button">Show more</button>
-        </section>
-
-        <div class="map-empty" id="map-empty" hidden>
-          <p id="map-message">Add a note or import a folder.</p>
-          <div class="empty-btns">
-            <button id="map-import" type="button" class="primary">Choose folder</button>
-            <button id="examples" type="button">Add sample notes</button>
+      <section class="map" id="map-panel" aria-labelledby="graph-heading">
+        <header class="graph-header">
+          <div class="graph-title" id="graph-meta">
+            <h2 id="graph-heading">Knowledge graph</h2>
+            <span id="graph-count" aria-live="polite"></span>
           </div>
-        </div>
+        </header>
+        <div class="graph-workspace">
+          <div class="graph-plot" id="graph-plot">
+            <div class="graph-tools" id="graph-tools">
+              <div class="graph-view-controls">
+                <label class="sr-only" for="graph-grouping">Group graph by</label>
+                <select id="graph-grouping">
+                  <option value="topic">By topic</option><option value="folder">By folder</option><option value="type">By note type</option>
+                </select>
+                <label class="sr-only" for="graph-mode">Graph view</label>
+                <select id="graph-mode">
+                  <option value="3d">3D view</option><option value="2d">2D view</option>
+                  <option value="layered">Layers</option><option value="list">List</option>
+                </select>
+              </div>
+              <details class="graph-legend" id="graph-legend" aria-label="Graph groups" hidden>
+                <summary>Groups</summary>
+                <label class="sr-only" for="graph-group">Graph group</label>
+                <select id="graph-group"><option value="">All groups</option></select>
+                <div id="graph-group-chips" class="graph-group-chips"></div>
+              </details>
+            </div>
+            <canvas id="graph" tabindex="0" aria-label="3D knowledge graph" aria-describedby="graph-help"></canvas>
+            <section id="graph-list-panel" aria-label="Graph nodes" hidden>
+              <ul id="graph-list" class="compact-list"></ul>
+              <button id="graph-list-more" type="button">Show more</button>
+            </section>
+            <div class="map-empty" id="map-empty" hidden>
+              <p id="map-message">Add a note or import a folder.</p>
+              <div class="empty-btns">
+                <button id="map-import" type="button" class="primary">Choose folder</button>
+                <button id="examples" type="button">Add sample notes</button>
+              </div>
+            </div>
 
-        <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
-          <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body" title="Show or hide graph controls">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5M6.5 3.5L2 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <div class="map-pill-body" id="graph-controls-body" hidden>
-            <input id="graph-search" type="search" class="graph-search-input" placeholder="Find node…" aria-label="Find a node">
-            <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
-            <button type="button" id="focus" aria-pressed="false" title="Select a note or search for a node and press Enter">Link depth</button>
-            <select id="depth" aria-label="Distance from the selected note" hidden>
-              <option value="1">Direct links</option>
-              <option value="2">Up to 2 links away</option>
-              <option value="3">Up to 3 links away</option>
-            </select>
-            <span id="graph-scope-note" hidden></span>
-            <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
-            <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
-            <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
-            <button type="button" id="living-toggle" aria-pressed="false" title="Animate the graph">Motion</button>
-            <button type="button" id="path-btn" title="Find a path between notes">Path</button>
-            <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
-            <button type="button" id="relayout" title="Arrange nodes by topic">Auto arrange</button>
-            <button type="button" id="fit" title="Fit graph to screen">Fit</button>
-            <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+            <p id="graph-help" class="graph-help">Drag to orbit · Scroll to zoom</p>
+            <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
+              <div class="graph-dock">
+                <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+                <span id="graph-zoom" aria-label="Zoom">100%</span>
+                <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+                <button type="button" id="fit" title="Fit graph to screen">Fit</button>
+                <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body">Options</button>
+              </div>
+              <div class="map-pill-body" id="graph-controls-body" hidden>
+                <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
+                <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
+                <button type="button" id="labels" aria-pressed="true" title="Show note and file labels">Labels</button>
+                <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
+                <button type="button" id="living-toggle" aria-pressed="false" title="Automatically rotate the 3D map">Auto-rotate</button>
+                <button type="button" id="graph-flow" aria-pressed="false" title="Show points of light moving along links">Link flow</button>
+                <button type="button" id="path-btn" title="Find a path between notes">Path</button>
+                <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
+                <button type="button" id="relayout" title="Reset positions and camera">Auto arrange</button>
+                <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+              </div>
+            </div>
           </div>
+
+          <aside class="graph-inspector" id="graph-inspector" aria-labelledby="graph-item-title" hidden>
+            <div class="graph-inspector-top">
+              <span class="graph-item-kind" id="graph-item-kind"></span>
+              <button type="button" class="icon-btn" id="graph-inspector-close" aria-label="Close graph details">×</button>
+            </div>
+            <h3 id="graph-item-title"></h3>
+            <p id="graph-item-preview" class="graph-item-preview" hidden></p>
+            <fieldset id="graph-note-colors" class="graph-note-colors" hidden>
+              <legend>Note color</legend>
+              <div id="graph-note-swatches" class="graph-note-swatches"></div>
+              <label class="graph-custom-color">Custom <input id="graph-note-color" type="color" aria-label="Custom note color"></label>
+              <button type="button" id="graph-color-reset" class="ghost-btn">Use group color</button>
+            </fieldset>
+            <div class="graph-item-actions">
+              <button type="button" class="primary" id="graph-item-open">Open note</button>
+              <button type="button" id="focus" aria-pressed="false">Isolate</button>
+              <label class="sr-only" for="depth">Distance from the selected note</label>
+              <select id="depth" hidden>
+                <option value="1">1 hop</option><option value="2">2 hops</option><option value="3">3 hops</option>
+              </select>
+            </div>
+            <section class="graph-item-related" aria-labelledby="graph-related-heading">
+              <h4 id="graph-related-heading">Connections</h4>
+              <ul id="graph-related"></ul>
+            </section>
+          </aside>
         </div>
       </section>
 
@@ -301,6 +343,30 @@
               <button type="button" class="compact" data-note-format="italic" title="Italic" aria-label="Italic"><i>I</i></button>
               <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
               <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+              <button type="button" class="compact note-highlight" data-note-format="highlight" title="Highlight" aria-label="Highlight"><mark>A</mark></button>
+              <details class="material-colors">
+                <summary>Colors</summary>
+                <div class="material-swatches">
+                  <button type="button" data-note-format="color" data-value="#202828">Ink</button>
+                  <button type="button" data-note-format="color" data-value="#9f1239">Red</button>
+                  <button type="button" data-note-format="color" data-value="#1d4ed8">Blue</button>
+                  <button type="button" data-note-format="color" data-value="#166534">Green</button>
+                  <button type="button" data-note-format="highlight" data-value="yellow">Yellow marker</button>
+                  <button type="button" data-note-format="highlight" data-value="green">Green marker</button>
+                  <button type="button" data-note-format="highlight" data-value="blue">Blue marker</button>
+                  <button type="button" data-note-format="highlight" data-value="pink">Pink marker</button>
+                </div>
+              </details>
+              <details class="material-colors">
+                <summary>Styles</summary>
+                <div class="material-swatches">
+                  <button type="button" data-note-format="copyStyle">Save selected style</button>
+                  <button type="button" data-note-format="pasteStyle">Apply saved style</button>
+                  <button type="button" data-note-format="headingStyle">Heading</button>
+                  <button type="button" data-note-format="bodyStyle">Body</button>
+                  <span id="material-style-status" role="status"></span>
+                </div>
+              </details>
             </div>
             <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
             <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
@@ -316,7 +382,7 @@
             <button class="ghost-btn" id="draw-note" type="button" title="Add a drawing">Drawing</button>
             <button class="ghost-btn" id="toggle-source" type="button" aria-pressed="false" title="Markdown source view">MD</button>
             <details class="menu note-more" id="note-more" hidden>
-              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">··· More</summary>
+              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">More <span aria-hidden="true">⌄</span></summary>
               <div class="dropdown" id="note-more-actions"></div>
             </details>
           </div>
@@ -324,7 +390,7 @@
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
 
         <div class="note-page">
-          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt=""></div>
+          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt="" width="881" height="216"></div>
           <div class="note-canvas">
             <div class="page-top-actions">
               <button type="button" id="cycle-cover" class="ghost-btn" aria-haspopup="dialog">Cover &amp; icon</button>
@@ -384,15 +450,15 @@
               </section>
             </div>
 
-            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
-              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
-              <div id="inline-file-list"></div>
-            </section>
             <!-- Rich block editor -->
             <div id="notion-editor" class="notion-editor"></div>
 
             <!-- Optional Raw Markdown Source Mode (only when user clicks MD) -->
             <textarea id="body" class="source-textarea" maxlength="200000" hidden spellcheck="false"></textarea>
+            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
+              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
+              <div id="inline-file-list"></div>
+            </section>
           </div>
         </div>
       </article>
@@ -418,6 +484,7 @@
           </div>
         </header>
         <p id="viewer-drawing-error" class="viewer-drawing-error error" role="alert" hidden></p>
+        <div class="viewer-tools" id="viewer-edit-tools"></div>
         <div class="viewer-tools" id="viewer-tools"></div>
         <div class="viewer-content" id="viewer-content" aria-live="polite"></div>
       </section>
@@ -787,12 +854,23 @@
         <label><input id="agent-proposals" type="checkbox"> Propose edits</label>
         <button type="button" id="agent-refresh">Refresh proposals</button>
       </div>
-      <p class="plan-meta">While enabled, this key grants read access to your unlocked vault. Every edit proposal needs your approval. Locking the vault revokes the key.</p>
+      <p class="plan-meta">Agents can recall approved facts and open linked notes while the vault is unlocked. You approve new facts and note changes.</p>
       <p id="agent-review-status" role="status"></p>
       <div id="agent-review"></div>
+      <details id="memory-bank-panel">
+        <summary>Shared memory</summary>
+        <form id="memory-fact-form"><label>New fact <input id="memory-fact" required maxlength="600"></label>
+          <button type="submit">Save fact</button>
+        </form>
+        <label>Recall <input id="memory-recall" type="search" maxlength="400" placeholder="Find a fact"></label>
+        <ul id="memory-results" class="compact-list"></ul>
+        <p id="memory-brief-heading" hidden></p>
+        <ul id="memory-brief" class="compact-list" hidden></ul>
+      </details>
       <details id="agent-credentials" hidden>
         <summary>Connection</summary>
         <p><label>Address <input id="agent-url" readonly></label></p>
+        <p id="agent-private-address" hidden><label>Private MCP <input id="agent-private-url" readonly></label></p>
         <p><label>Key <input id="agent-key" type="password" readonly></label>
         <button id="agent-key-show" type="button">Show key</button>
         <button id="agent-rotate" type="button">Rotate key</button></p>
@@ -1031,7 +1109,7 @@
           <h2 id="mirror-heading">Markdown folder mirror</h2>
           <button type="button" id="mirror-close" class="icon-btn">×</button>
         </div>
-        <p class="plan-meta">Copy active notes into a local Markdown folder for Obsidian or another editor. Password-protected notes are excluded.</p>
+        <p class="plan-meta">Write Markdown, original attachments and a JSON index for Obsidian and AI tools. This folder is readable without unlocking Memory Map. Password-protected notes are excluded.</p>
         <label for="mirror-dir">Target folder path</label>
         <input id="mirror-dir" placeholder="/Users/you/Documents/MemoryMap-Mirror" spellcheck="false">
         <label class="share-toggle"><input id="mirror-enabled" type="checkbox"> Automatically sync changes to this folder</label>
@@ -1134,6 +1212,8 @@
               <button type="button" id="export">Export Markdown (.zip)</button>
               <button type="button" id="export-portable">Export portable vault (.zip)</button>
               <button type="button" id="export-brain">Export AI Brain (.json)</button>
+              <button type="button" id="export-ai-workspace">Export for AI (.zip)</button>
+              <button type="button" id="copy-ai-note">Copy current note for AI</button>
               <button type="button" id="backup">Encrypted backup (.xotira)</button>
               <button type="button" id="export-note-docx">Export current note (.docx)</button>
               <button type="button" id="export-note-epub">Export current note (.epub)</button>

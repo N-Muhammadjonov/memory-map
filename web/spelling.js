@@ -2,7 +2,25 @@
 const KEY = "mm-spelling";
 const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,div,summary";
 const SKIP = "br,pre,code,a,script,style,button,[hidden],[contenteditable=false],[data-mm-ref],.n-code-box";
-const normalize = word => word.toLowerCase().replaceAll("’", "'");
+const normalize = word => word.toLowerCase().replace(/[’‘ʻʼ`]/gu, "'");
+const WORD = /\p{L}+(?:['’‘ʻʼ`]\p{L}+)*/gu;
+const ENGLISH = new Set("a an and are as at be been but by can could did do does for from had has have he hello her here him his how i if in is it its may me more most my no not of on one or our out she should so some than that the their them then there these they this those through to too up us very was we were what when where which who will with would yes you your".split(" "));
+const UZBEK = new Set("aka albatta ammo avval aytmoq balki bilan bir birdan biz bizda bizga bormi bugun bu bunga bunday uchun undan uni ular ushbu yoq yaxshi yoz yozing yozmoq yangi yana yordam yomon juda qanday qayerda qaysi qancha qachon haqida ham hali hafta hamma har hech nima nechta nega men meni menga mening mumkin sen senga seni siz sizga sizni salom assalomu alaykum rahmat iltimos mayli xo'p agar kerak kerakmas lekin keyin hozir hozirda avvalo emas edi ekan bor mavjud bola odam dunyo kitob maktab vazifa oila uy ish vaqt kun yil til dars daftar xona matn fayl tugma xato to'g'ri o'zbek o'zbekcha ingliz inglizcha ruscha gap gaplashmoq shunday shu shuni shunda endi ertaga kecha nima bo'ladi bo'lgan bo'lsa bo'lib bo'ldi qoldi keladi ketadi qildi qiladi qilish oling oldi olish bering berdi berish qo'yish ochish saqlash bo'lim joy joylashgan to'liq muammo javob savol raqam so'z soz sozlar togri korish boladi ozbek ozbekcha koz qogoz uzbekcha qorongu oqish oquvchi kop katta kichik mening turib qolgan xuddi huddi keyingi davom et eting mana birinchi ikkinchi tanlang oling falon".split(" "));
+const UZBEK_SUFFIX = /(?:lar(?:imiz|ingiz|ning|dan|ga|da|ni)?|imiz(?:ning|dan|ga|ni|da)?|ingiz|ayotgan(?:da|lar)?|adigan|gan(?:imiz|ingiz|dan|lar|man)?|moqda|moqchi|moq|ning|adigan|maslik|ingizda|ingizni|ingizga|ingizdan)$/u;
+const KNOWN_TYPOS = new Set("speling spelingg recieve definately librery seperate documemt acommodate acommodte".split(" "));
+
+function isUzbek(word) {
+  return UZBEK.has(word) || /[og]'/.test(word) || /^(?:yo|ya|sha|cha|qa)\w+/u.test(word) && UZBEK_SUFFIX.test(word) ||
+    UZBEK.has(word.replace(/(?:lar|ning|dan|ga|da|ni|im|ing|imiz|ingiz|si|mi)$/, ""));
+}
+
+export function acceptsEnglish(source, context, language) {
+  if (language === "uz" || /[^a-z']/u.test(source) || isUzbek(source)) return false;
+  if (language === "en") return true;
+  const words = Array.from(context.matchAll(WORD), match => normalize(match[0]));
+  if (words.some(isUzbek) || words.some(word => /(?:ayotgan|adigan|moqda|ingiz|imiz|moqchi|maslik)$/u.test(word))) return false;
+  return KNOWN_TYPOS.has(source) || words.filter(word => ENGLISH.has(word)).length >= 2;
+}
 
 function textRuns(doc) {
   const runs = [];
@@ -29,7 +47,7 @@ function textRuns(doc) {
   return runs;
 }
 
-export function collectSpellWords(doc, caret, completedOnly = false) {
+export function collectSpellWords(doc, caret, completedOnly = false, language = "en") {
   const words = [];
   for (const {text, nodes} of textRuns(doc)) {
     const activeNode = caret && nodes.find(({node}) => node === caret.startContainer);
@@ -38,7 +56,9 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
     // Keep the token being edited unmarked, even if the user pauses or adds punctuation.
     const unfinished = cursor > 0 ? text.slice(0, cursor).search(/\S+$/u) : -1;
     let firstIndex = 0, lastIndex = 0;
-    for (const match of text.matchAll(/\b[A-Za-z]+(?:['’][A-Za-z]+)*\b/g)) {
+    const separators = Array.from(text.matchAll(/(?<=[.!?;:])\s+|[\n,]/gu));
+    let clause = 0, clauseStart = 0;
+    for (const match of text.matchAll(WORD)) {
       const source = match[0];
       const start = match.index, end = start + source.length;
       if (completedOnly && !/^[,.!?;:…)"’”\]]*[ \u00a0]$/u.test(text.slice(end, cursor))) continue;
@@ -47,6 +67,11 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
       const after = text[end] || " ";
       // Ignore abbreviations, identifiers, and words in other alphabets.
       if (source.length < 2 || source.length > 64 || /^[A-Z]{2,}$/.test(source) || /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
+      while (clause < separators.length && start >= separators[clause].index + separators[clause][0].length) {
+        clauseStart = separators[clause].index + separators[clause][0].length;
+        clause++;
+      }
+      if (!acceptsEnglish(normalize(source), text.slice(clauseStart, separators[clause]?.index), language)) continue;
       while (start >= nodes[firstIndex].start + nodes[firstIndex].node.length) firstIndex++;
       lastIndex = Math.max(lastIndex, firstIndex);
       while (end > nodes[lastIndex].start + nodes[lastIndex].node.length) lastIndex++;
@@ -104,6 +129,10 @@ function replaceWord(entry, replacement, moveCaret = true) {
     caretOffset = start + text.length;
   }
   if (moveCaret) window.getSelection().collapse(nodes.at(-1).node, caretOffset);
+  const updated = document.createRange();
+  updated.setStart(nodes[0].node, firstOffset);
+  updated.setEnd(nodes.at(-1).node, caretOffset);
+  return {...entry, source: replacement, word: normalize(replacement), range: updated};
 }
 
 export class LocalSpelling {
@@ -113,6 +142,7 @@ export class LocalSpelling {
     this.active = active;
     this.commit = commit;
     this.enabled = false;
+    this.language = "auto";
     this.cache = new Map();
     this.marks = [];
     this.completions = new Set();
@@ -130,16 +160,25 @@ export class LocalSpelling {
     this.menu.setAttribute("role", "group");
     this.menu.setAttribute("aria-label", "Spelling suggestions");
     document.body.append(this.menu);
+    this.undoButton = document.createElement("button");
+    this.undoButton.type = "button";
+    this.undoButton.className = "spell-undo";
+    this.undoButton.hidden = true;
+    this.undoButton.addEventListener("pointerdown", event => event.preventDefault());
+    this.undoButton.addEventListener("click", () => this.undoCorrection());
+    document.body.append(this.undoButton);
 
     const reflow = event => {
       if (this.menu.contains(event.target)) return;
       this.closeMenu();
       if (this.overlay) this.paint();
+      this.paintUndo();
     };
     document.addEventListener("scroll", reflow, true);
     window.addEventListener("resize", () => {
       this.closeMenu();
       if (this.overlay) this.paint();
+      this.paintUndo();
     });
     document.addEventListener("pointerdown", event => {
       if (!this.menu.contains(event.target)) this.closeMenu();
@@ -184,6 +223,19 @@ export class LocalSpelling {
       this.schedule();
     });
     doc.addEventListener("click", event => void this.openMenu(event));
+    doc.addEventListener("keydown", event => {
+      if (event.key !== "Backspace" || !this.undo || !this.isCurrent(this.undo.entry)) return;
+      this.rememberCaret();
+      const caret = this.caret;
+      const end = this.undo.entry.range.cloneRange();
+      end.collapse(false);
+      if (!caret || caret.compareBoundaryPoints(Range.START_TO_START, end) < 0) return;
+      end.setEnd(caret.startContainer, caret.startOffset);
+      if (!/^[\u00a0 ]?$/u.test(end.toString()) || end.startContainer.parentElement?.closest(BLOCK) !==
+          caret.startContainer.parentElement?.closest(BLOCK)) return;
+      event.preventDefault();
+      this.undoCorrection();
+    });
   }
 
   rememberCaret() {
@@ -197,11 +249,21 @@ export class LocalSpelling {
     this.schedule();
   }
 
+  setLanguage(language) {
+    this.language = language;
+    this.undo = null;
+    for (const controller of this.completions) controller.abort();
+    this.marks = [];
+    this.paint();
+    this.schedule();
+  }
+
   schedule() {
     this.closeMenu();
     clearTimeout(this.timer);
     this.checking?.abort();
-    if (!this.enabled || !this.active() || this.composing) {
+    this.paintUndo();
+    if (!this.enabled || this.language === "uz" || !this.active() || this.composing) {
       if (!this.enabled || !this.active()) {
         this.cache.clear();
         for (const controller of this.completions) controller.abort();
@@ -224,7 +286,7 @@ export class LocalSpelling {
     const block = node.parentElement?.closest(BLOCK);
     if (node.parentElement?.closest(SKIP)) return;
     const scope = block && this.doc.contains(block) ? block : this.doc;
-    const [entry] = collectSpellWords(scope, this.caret, true);
+    const [entry] = collectSpellWords(scope, this.caret, true, this.language);
     if (!entry || this.cache.get(entry.word) === false) return;
 
     const delimiter = this.caret.cloneRange();
@@ -234,9 +296,9 @@ export class LocalSpelling {
     this.completions.add(controller);
     try {
       const {correction} = await this.request({action: "complete", word: entry.word}, controller.signal);
-      if (controller.signal.aborted || !correction || !this.isCurrent(entry) ||
+      if (controller.signal.aborted || this.composing || !correction || !this.isCurrent(entry) ||
           textAfterWord(scope, entry.range, textAfter.length) !== textAfter) return;
-      replaceWord(entry, matchCase(entry.source, correction), false);
+      this.undo = {entry: replaceWord(entry, matchCase(entry.source, correction), false), original: entry.source};
       this.commit();
       this.schedule();
     } catch { /* A missed completion can still be corrected from the spelling menu. */ }
@@ -245,7 +307,7 @@ export class LocalSpelling {
 
   async refresh() {
     if (!this.enabled || !this.active() || this.composing) return;
-    const words = collectSpellWords(this.doc, this.caret);
+    const words = collectSpellWords(this.doc, this.caret, false, this.language);
     const showKnownMarks = () => {
       this.marks = words.filter(({word}) => this.cache.get(word));
       this.paint();
@@ -299,7 +361,7 @@ export class LocalSpelling {
           this.closeMenu();
           return;
         }
-        for (const word of suggestions) {
+        for (const word of new Set(suggestions)) {
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = matchCase(entry.source, word);
@@ -311,7 +373,7 @@ export class LocalSpelling {
         const below = rect.bottom + 4;
         this.menu.style.left = Math.max(4, Math.min(rect.left, innerWidth - width - 4)) + "px";
         this.menu.style.top = Math.max(4, below + height <= innerHeight - 4 ? below : rect.top - height - 4) + "px";
-        this.menu.firstElementChild.focus({preventScroll: true});
+        this.menu.firstElementChild.focus({preventScroll: true, focusVisible: false});
       } catch {
         if (this.choice === choice) this.closeMenu();
       }
@@ -330,9 +392,36 @@ export class LocalSpelling {
     this.closeMenu();
     if (!this.isCurrent(entry)) return;
     this.doc.focus({preventScroll: true});
-    replaceWord(entry, replacement);
+    this.undo = {entry: replaceWord(entry, replacement), original: entry.source};
     this.commit();
     this.schedule();
+  }
+
+  undoCorrection() {
+    const edit = this.undo;
+    this.undo = null;
+    if (edit && this.isCurrent(edit.entry)) {
+      this.doc.focus({preventScroll: true});
+      replaceWord(edit.entry, edit.original, false);
+      this.commit();
+      this.rememberCaret();
+    }
+    this.schedule();
+  }
+
+  paintUndo() {
+    if (!this.undo || !this.isCurrent(this.undo.entry)) this.undo = null;
+    const rect = this.undo?.entry.range.getBoundingClientRect();
+    const clip = this.doc.closest(".note-page")?.getBoundingClientRect();
+    this.undoButton.hidden = !rect || !rect.width || rect.bottom > (clip?.bottom ?? innerHeight) || rect.top < (clip?.top ?? 0);
+    if (this.undoButton.hidden) return;
+    const title = `Undo correction to ${this.undo.entry.source}`;
+    this.undoButton.textContent = "↶ Undo";
+    this.undoButton.setAttribute("aria-label", title);
+    this.undoButton.title = title;
+    const width = this.undoButton.offsetWidth, height = this.undoButton.offsetHeight;
+    this.undoButton.style.left = Math.max(4, Math.min(rect.left, innerWidth - width - 4)) + "px";
+    this.undoButton.style.top = Math.max(4, rect.top - height - 3) + "px";
   }
 
   paint() {

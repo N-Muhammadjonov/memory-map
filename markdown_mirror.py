@@ -14,9 +14,10 @@ from typing import Any
 from urllib.parse import quote
 
 import settings
-from vault import Vault, VaultError, map_wikilinks, title_key
+from vault import Vault, VaultError, map_wikilinks, publish_exclusive, title_key
 
 MANIFEST_NAME = ".xotira-mirror.json"
+AI_INDEX = "_meta/MemoryMap AI Index.json"
 EXPORT_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -47,6 +48,7 @@ def get_config(vault: Vault) -> dict[str, Any]:
         "enabled": bool(cfg.get("enabled")),
         "lastSync": str(cfg.get("lastSync") or ""),
         "files": int(cfg.get("files") or 0),
+        "suggestedDir": str(vault.path.parent / "Open Workspace"),
     }
 
 
@@ -108,6 +110,12 @@ def sync_mirror(vault: Vault, override_dir: Path | None = None) -> dict[str, Any
             raise VaultError("The mirror manifest could not be read.", 409) from error
         if isinstance(manifest, dict) and manifest.get("vault") == owner and isinstance(manifest.get("files"), dict):
             previous = manifest["files"]
+            pending = manifest.get("pending", {})
+            if isinstance(pending, dict):
+                for relative, digest in pending.items():
+                    path = _mirror_path(root, relative)
+                    if path.is_file() and _file_digest(path) == digest:
+                        previous[relative] = digest
         elif not isinstance(manifest, list):
             raise VaultError("Choose a mirror folder belonging to this vault.", 409)
         # Old manifests contain only paths. Existing matching files can be adopted by hash.
@@ -115,20 +123,22 @@ def sync_mirror(vault: Vault, override_dir: Path | None = None) -> dict[str, Any
     with tempfile.TemporaryDirectory(prefix=".xotira-stage-", dir=root) as directory:
         staging = Path(directory)
         used_paths: dict[str, str] = {}
+        expected_paths: dict[str, str | None] = {}
         def write_output(relative: str, data: bytes) -> None:
             path = _mirror_path(root, relative)
             key = relative.casefold()
             digest = hashlib.sha256(data).hexdigest()
             if key in used_paths and (used_paths[key] != relative or written[relative] != digest):
                 raise VaultError(f"Two mirror items use the same path: {relative}", 409)
-            if path.is_file():
-                current = _file_digest(path)
+            current = _file_digest(path) if path.is_file() else None
+            if current is not None:
                 if current not in (digest, previous.get(relative)):
                     raise VaultError(f"An existing file differs from the mirror: {relative}", 409)
-            if not path.is_file() or current != digest:
+            if current != digest:
                 staged = staging / relative
                 staged.parent.mkdir(parents=True, exist_ok=True)
-                staged.write_bytes(data)
+                _write_file(staged, data)
+                expected_paths[relative] = current
             used_paths[key] = relative
             written[relative] = digest
 
@@ -143,6 +153,7 @@ def sync_mirror(vault: Vault, override_dir: Path | None = None) -> dict[str, Any
                 asset = f"assets/{item['id']}/{_safe_stem(item['name'])}"
             attachment_paths[item["id"]] = asset
 
+        records = []
         for note in notes:
             def replace_link(match: re.Match[str]) -> str:
                 original = match.group(1)
@@ -175,6 +186,13 @@ def sync_mirror(vault: Vault, override_dir: Path | None = None) -> dict[str, Any
             if links:
                 text += "\n\n## Attachments\n\n" + "\n".join(links) + "\n"
             write_output(rel_path, text.encode("utf-8"))
+            records.append({"id": note.id, "path": rel_path, "title": note.title, "revision": note.revision,
+                            "tags": note.tags, "aliases": note.aliases, "updated": note.updated,
+                            "fields": vault.entity(note.id)["fields"],
+                            "attachments": [{"path": attachment_paths[file["id"]], "name": file["name"]} for file in files]})
+
+        write_output(AI_INDEX, _json({"schema": "memory-map-workspace/1", "notes": records,
+                                    "files": sorted(set(attachment_paths.values()))}))
 
         stale = []
         for relative, digest in previous.items():
@@ -183,27 +201,51 @@ def sync_mirror(vault: Vault, override_dir: Path | None = None) -> dict[str, Any
             old = _mirror_path(root, relative)
             if old.is_file() and _file_digest(old) == digest:
                 stale.append(old)
-        for relative in written:
-            staged = staging / relative
-            if staged.is_file():
-                target = _mirror_path(root, relative)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged, target)
+        if expected_paths:
+            _write_file(manifest_path, _json({"vault": owner, "files": previous,
+                                             "pending": {path: written[path] for path in expected_paths}}))
+        for relative, expected in expected_paths.items():
+            target = _mirror_path(root, relative)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            current = _file_digest(target) if target.is_file() else None
+            if current != expected:
+                raise VaultError(f"A file changed while syncing: {relative}", 409)
+            if current is None:
+                try:
+                    publish_exclusive(staging / relative, target)
+                except FileExistsError as error:
+                    raise VaultError(f"A file appeared while syncing: {relative}", 409) from error
+            else:
+                os.replace(staging / relative, target)
+            _sync_directory(target.parent)
         for old in stale:
-            old.unlink()
-        _write_file(manifest_path, json.dumps(
-            {"vault": owner, "files": written}, ensure_ascii=False, sort_keys=True, indent=2
-        ).encode("utf-8"))
+            if old.is_file() and _file_digest(old) == previous[old.relative_to(root).as_posix()]:
+                old.unlink()
+                _sync_directory(old.parent)
+        _write_file(manifest_path, _json({"vault": owner, "files": written}))
     now_str = datetime.now().isoformat(timespec="seconds")
     updated_cfg = {
         "dir": str(root),
         "enabled": cfg["enabled"] if override_dir is None else True,
         "lastSync": now_str,
-        "files": len(written),
+        "files": len(written) - 1,
     }
     if override_dir is None:
         settings.save(vault, "markdown_mirror", updated_cfg)
     return updated_cfg
+
+
+def add_ai_workspace(vault: Vault, archive) -> None:
+    with tempfile.TemporaryDirectory(prefix="memorymap-ai-") as temporary:
+        root = Path(temporary)
+        sync_mirror(vault, root)
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.name != MANIFEST_NAME:
+                archive.write(path, path.relative_to(root).as_posix())
+
+
+def _json(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
 
 
 def _mirror_path(root: Path, relative: str) -> Path:
@@ -234,11 +276,24 @@ def _write_file(dest: Path, data: bytes) -> None:
         tmp = Path(file.name)
         try:
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
         except BaseException:
             file.close()
             tmp.unlink(missing_ok=True)
             raise
     try:
         os.replace(tmp, dest)
+        _sync_directory(dest.parent)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _sync_directory(path: Path) -> None:
+    if os.name != "posix":
+        return
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

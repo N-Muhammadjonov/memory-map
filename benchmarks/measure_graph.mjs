@@ -7,6 +7,7 @@ globalThis.window = {devicePixelRatio: 1};
 globalThis.document = {documentElement: {dataset: {theme: "dark"}}};
 globalThis.matchMedia = () => ({matches: false});
 globalThis.ResizeObserver = class { observe() {} };
+globalThis.Path2D = class { rect() {} };
 globalThis.requestAnimationFrame = () => 1;
 const noop = () => {};
 const context = new Proxy({}, {get: (target, key) => target[key] ?? (

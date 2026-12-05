@@ -1,10 +1,11 @@
 import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {setupAIPanel} from "./ai-panel.js";
 import {localDateTime, reminderCalendarFile, utcReminder} from "./work-planning.js";
-import {NoteGraph} from "./graph.js";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType} from "./viewer.js";
+import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js";
 import {folderPacket, folderTree, droppedFolders} from "./folder.js";
 import {LocalSpelling} from "./spelling.js";
@@ -59,14 +60,14 @@ const state = {
   data: {nodes: [], files: [], edges: [], hits: []},
   trash: false, tag: null, focused: false, showMapFiles: true,
   graphGroup: "", graphItems: [], graphListLimit: 100,
-  graphTopics: new Map(), graphData: null, graphFocusId: null, manualGraph: false,
+  graphTopics: new Map(), graphData: null, graphFocusId: null, graphGrouping: "topic", manualGraph: false,
   sourceMode: false,
   view: "home", // home | map | db | note | file
   library: "notes", tabs: [], files: [], fileSequence: 0,
   upload: null, positions: {}, positionRevision: 0, positionWrites: new Map(), imageUrls: new Map(),
   metadata: null, drawingBusy: false, reminders: {}, reminderSequence: 0,
   fieldWrites: Promise.resolve(), session: 0,
-  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, split: false, zen: false,
+  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, zen: false,
   history: [], histIdx: -1,
   theme: (() => { try { return localStorage.getItem("xotira-theme") || "dark"; } catch { return "dark"; } })(),
   folders: new Set(), fileFolders: new Set(),
@@ -81,20 +82,28 @@ const graph = new NoteGraph(
   id => void run(() => openGraphItem(id)),
   touch,
   (id, position) => void run(() => moveGraphItem(id, position)),
+  zoom => { $("graph-zoom").textContent = Math.round(zoom * 100) + "%"; },
+  inspectGraphItem,
 );
 
-const graphChrome = new ResizeObserver(() => {
+function syncGraphChrome() {
   const canvas = $("graph").getBoundingClientRect();
   if (!canvas.height || $("graph").hidden) return;
-  const meta = $("graph-meta").getBoundingClientRect();
   const controls = $("graph-controls").getBoundingClientRect();
-  graph.setViewportInsets(Math.max(14, meta.bottom - canvas.top + 12),
-    Math.max(14, canvas.bottom - controls.top + 14));
-});
-graphChrome.observe($("graph-meta"));
+  const inspector = $("graph-inspector").getBoundingClientRect();
+  const overlaysCanvas = inspector.height && inspector.left < canvas.right - 1;
+  graph.setViewportInsets($("graph-tools").querySelector(".graph-view-controls").offsetHeight + 19, Math.max(
+    controls.height ? canvas.bottom - controls.top + 12 : 40,
+    overlaysCanvas ? canvas.bottom - inspector.top + 10 : 0,
+  ));
+}
+const graphChrome = new ResizeObserver(syncGraphChrome);
+graphChrome.observe($("graph-plot"));
 graphChrome.observe($("graph-controls"));
+graphChrome.observe($("graph-inspector"));
 
 $("living-toggle").setAttribute("aria-pressed", String(graph.living));
+$("graph-flow").setAttribute("aria-pressed", String(graph.flow));
 
 const inlineMindViews = new Map();
 const mindMapActions = {
@@ -110,7 +119,13 @@ const mindMapActions = {
   onSave: () => { if (state.unlocked) void run(refresh); },
 };
 const viewer = new FileViewer($("viewer-content"), $("viewer-tools"), $("viewer-title"), request, openCanvasReference,
-  mindMapActions);
+  {...mindMapActions, editHost: $("viewer-edit-tools"), onAttachmentEdit: file => {
+    if (inlineFile?.id === file.id) closeInlineFile();
+    invalidateImage(file.id);
+    notionEditor.hydrateImages(`attachment:${file.id}`);
+    status("Edits saved to the vault.");
+    void run(refresh);
+  }});
 
 let savedViewWrites = Promise.resolve();
 let savedViewSequence = 0;
@@ -156,8 +171,9 @@ const dbView = new DatabaseView(
 );
 
 function syncEditorHistoryButtons() {
-  if ($("note-undo")) $("note-undo").disabled = !notionEditor.canUndo();
-  if ($("note-redo")) $("note-redo").disabled = !notionEditor.canRedo();
+  const documentEditing = materialRoot(document.activeElement);
+  if ($("note-undo")) $("note-undo").disabled = documentEditing ? !document.queryCommandEnabled("undo") : !notionEditor.canUndo();
+  if ($("note-redo")) $("note-redo").disabled = documentEditing ? !document.queryCommandEnabled("redo") : !notionEditor.canRedo();
 }
 
 const SPELL_KEY = "memorymap-spell-en";
@@ -172,13 +188,25 @@ const notionEditor = new NotionEditor($("notion-editor"), $("slash-popover"), $(
   onChange: md => {
     $("body").value = md;
     scheduleSave();
+    renderInlineFiles();
   },
   resolveImage: (src, alt) => resolveEmbeddedImage(src, alt),
   getMindMaps: () => [...inlineMindViews].filter(([, entry]) => entry.noteId === state.note?.id)
     .map(([id, entry]) => [id, entry.card]),
 });
-$("note-undo")?.addEventListener("click", () => notionEditor.undo());
-$("note-redo")?.addEventListener("click", () => notionEditor.redo());
+for (const command of ["undo", "redo"]) {
+  const control = $(`note-${command}`);
+  control?.addEventListener("pointerdown", event => event.preventDefault());
+  control?.addEventListener("click", () => {
+    if (materialRoot(document.activeElement)) document.execCommand(command);
+    else notionEditor[command]();
+    syncEditorHistoryButtons();
+  });
+}
+document.addEventListener("selectionchange", syncEditorHistoryButtons);
+document.addEventListener("input", event => {
+  if (materialRoot(event.target)) syncEditorHistoryButtons();
+}, true);
 
 const cmdPalette = new CommandPalette($("cmd-dialog"), () => buildCommandItems());
 const studyMode = new StudyMode($("study-dialog"));
@@ -273,6 +301,8 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("notes").replaceChildren();
   $("pinned-notes").replaceChildren();
   $("pinned-section").hidden = true;
+  $("tag-filters").open = false;
+  $("tag-filters").hidden = true;
   $("filters").replaceChildren();
   $("graph-count").textContent = "";
   $("mind-items").replaceChildren();
@@ -291,9 +321,15 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("manual-graph").setAttribute("aria-pressed", "false");
   graph.clear();
   $("graph-list").replaceChildren();
-  $("graph-search").value = "";
   $("search-results-status").textContent = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""));
+  $("graph-group").replaceChildren(new Option("All groups", ""));
+  $("graph-group-chips").replaceChildren();
+  delete $("graph-group-chips").dataset.groups;
+  $("graph-legend").hidden = true;
+  $("graph-item-preview").textContent = $("graph-item-title").textContent = "";
+  $("graph-related").replaceChildren();
+  delete $("graph-related").dataset.links;
+  $("graph-inspector").hidden = true;
   $("search-results").replaceChildren();
   $("vault-query").value = "";
   $("history-diff").replaceChildren();
@@ -564,6 +600,10 @@ function renderGraph() {
   const searchOn = Boolean($("search").value.trim());
   const allTags = [...new Set(nodes.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b));
   if (state.tag && !allTags.includes(state.tag)) state.tag = null;
+  $("tag-filters").hidden = !allTags.length;
+  const tagLabel = t("prop-tags-lbl");
+  $("tag-filter-label").textContent = state.tag ? `${tagLabel} · #${state.tag}` : tagLabel;
+  if (state.tag) $("tag-filters").open = true;
   $("filters").replaceChildren(...allTags.map(tag => (
     button("#" + tag, () => { state.tag = state.tag === tag ? null : tag; renderGraph(); }, {pressed: state.tag === tag})
   )));
@@ -625,10 +665,25 @@ function renderGraph() {
   const neighbors = state.focused && validOrigin ? neighborhood(edges, selected, Number($("depth").value)) : null;
   const foundNotes = new Set(visible.map(note => note.id));
   const fileByParents = new Set(edges.filter(([from]) => foundNotes.has(from)).map(([, to]) => to));
+  const notesById = new Map(nodes.map(note => [note.id, note]));
   const stampTopic = item => {
     const topic = state.graphTopics.get(item.id);
-    return {...item, group: topic?.key, topicAnchor: topic?.anchor, topicLabel: topic?.label};
+    const note = item.kind === "file" ? notesById.get(item.noteId) : item;
+    const nodeColor = item.kind === "file" ? "" : noteFields(item).graphColor;
+    if (state.graphGrouping === "folder") {
+      const parts = (note?.path || "").split("/");
+      const folder = [note?.source, parts.length > 1 ? parts[0] : ""].filter(Boolean).join(" / ");
+      return {...item, nodeColor, group: "folder:" + folder, topicAnchor: Boolean(note?.pinned), groupPath: folder,
+        topicLabel: (parts.length > 1 ? parts[0] : note?.source) || "Workspace"};
+    }
+    if (state.graphGrouping === "type") {
+      const type = item.kind === "file" ? "file" : noteFields(item).type;
+      return {...item, nodeColor, group: "type:" + type, topicAnchor: Boolean(note?.pinned),
+        topicLabel: type === "file" ? "Files" : ENTITY_LABELS[type] || "Notes"};
+    }
+    return {...item, nodeColor, group: topic?.key || "unsorted", topicAnchor: topic?.anchor, topicLabel: topic?.label || "Unsorted"};
   };
+  const allGroups = new Set([...nodes, ...files.map(file => ({...file, kind: "file"}))].map(item => stampTopic(item).group));
   const matchingFiles = files.filter(file =>
     (!searchOn && !state.tag) || (searchOn && hitIds.has(file.id) && !state.tag) || fileByParents.has(file.id)
   ).map(file => stampTopic({id: file.id, noteId: file.noteId, title: file.mapTitle || file.name,
@@ -637,10 +692,10 @@ function renderGraph() {
   $("graph-orphans").setAttribute("aria-pressed", String(Boolean(orphanIds)));
   const candidates = state.trash ? [] : [...visible.map(stampTopic), ...(state.showMapFiles ? matchingFiles : [])]
     .filter(item => (!orphanIds || orphanIds.has(item.id)) && (!neighbors || neighbors.has(item.id)));
-  const groups = new Map(candidates.map(item => [item.group, item.topicLabel]));
+  const groups = new Map(candidates.map(item => [item.group, item.groupPath || item.topicLabel]));
   const orderedGroups = [...groups].sort((a, b) => a[1].localeCompare(b[1], "en"));
   if (!groups.has(state.graphGroup)) state.graphGroup = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""),
+  $("graph-group").replaceChildren(new Option("All groups", ""),
     ...orderedGroups.map(([key, label]) => new Option(label, key)));
   $("graph-group").value = state.graphGroup;
   const shown = candidates.filter(item => !state.graphGroup || item.group === state.graphGroup || item.id === selected);
@@ -651,8 +706,9 @@ function renderGraph() {
     ...state.positions, ...Object.fromEntries([...state.positionWrites].map(([id, write]) => [id, write.position])),
   } : {};
   const hadPath = Boolean(graph.pathNodes);
-  graph.setData(shown, shownEdges, validOrigin ? selected : null,
-    [...new Set([...state.graphTopics.values()].map(topic => topic.key))], positions);
+  graph.setData(shown, shownEdges, validOrigin ? selected : null, [...allGroups], positions);
+  renderGraphGroups(candidates, groups);
+  renderGraphInspector(shownIds, notesById, edges);
   if (hadPath && !graph.pathNodes) $("path-result").textContent = "";
 
   const fileCount = shown.filter(item => item.kind === "file").length;
@@ -665,9 +721,6 @@ function renderGraph() {
   $("focus").disabled = !validOrigin;
   $("focus").setAttribute("aria-pressed", String(state.focused && validOrigin));
   $("depth").hidden = !state.focused || !validOrigin;
-  const scopeName = nodes.find(note => note.id === selected)?.title || files.find(file => file.id === selected)?.name;
-  $("graph-scope-note").textContent = state.focused && validOrigin ? scopeName : "";
-  $("graph-scope-note").hidden = !(state.focused && validOrigin);
   $("map-empty").hidden = shown.length > 0;
   $("map-message").textContent = state.trash
     ? (nodes.length || files.length ? "Choose an item from Trash." : "Trash is empty.")
@@ -679,6 +732,136 @@ function renderGraph() {
   updatePinButton();
   updatePickers();
 }
+
+function renderGraphGroups(candidates, groups) {
+  const legend = $("graph-legend");
+  const chips = $("graph-group-chips");
+  legend.hidden = !groups.size;
+  const counts = new Map();
+  for (const item of candidates) counts.set(item.group, (counts.get(item.group) || 0) + 1);
+  const sorted = [...groups].sort(([a, left], [b, right]) => counts.get(b) - counts.get(a) || left.localeCompare(right));
+  const top = sorted.slice(0, 6);
+  if (state.graphGroup && counts.has(state.graphGroup) && !top.some(([id]) => id === state.graphGroup)) {
+    top[top.length - 1] = [state.graphGroup, groups.get(state.graphGroup)];
+  }
+  const records = top.map(([id, title]) => [id, title, counts.get(id), graph.groupColor(id)]);
+  const key = JSON.stringify([state.graphGroup, records]);
+  if (chips.dataset.groups === key) return;
+  chips.dataset.groups = key;
+  chips.replaceChildren(...records.map(([id, title, count, color]) => {
+    const control = button("", () => {
+      state.graphGroup = state.graphGroup === id ? "" : id;
+      state.graphListLimit = 100;
+      renderGraph();
+      graph.fit();
+      [...chips.children].find(chip => chip.dataset.groupId === id)?.focus({preventScroll: true});
+    }, {pressed: state.graphGroup === id});
+    control.dataset.groupId = id;
+    control.title = title;
+    control.setAttribute("aria-label", `${title} ${count}`);
+    control.style.setProperty("--group-color", color);
+    const label = document.createElement("span");
+    label.textContent = state.graphGrouping === "folder" ? title.split(" / ").at(-1) : title;
+    const quantity = document.createElement("small");
+    quantity.textContent = count;
+    control.append(label, quantity);
+    return control;
+  }));
+}
+
+function renderGraphInspector(shownIds, notes, edges) {
+  const id = state.graphFocusId;
+  const note = shownIds.has(id) && notes.get(id);
+  const file = !note && shownIds.has(id) && state.data.files.find(item => item.id === id);
+  $("graph-inspector").hidden = !(note || file);
+  if (!note && !file) return;
+  const selected = state.graphItems.find(item => item.id === id);
+  const title = note?.title || file.mapTitle || file.name;
+  const type = note ? ENTITY_LABELS[noteFields(note).type] || "Note" : fileLabel(file.name);
+  const preview = note?.locked ? "Unlock this note to read its contents." : note?.preview || file?.noteTitle || "";
+  $("graph-item-kind").textContent = type;
+  const color = note && noteFields(note).graphColor || "";
+  const groupColor = graph.groupColor(selected?.group);
+  $("graph-item-kind").style.setProperty("--group-color", color || groupColor);
+  $("graph-note-colors").hidden = !note || note.locked;
+  $("graph-note-color").value = color || groupColor;
+  $("graph-color-reset").disabled = !color;
+  for (const choice of $("graph-note-swatches").children) {
+    choice.setAttribute("aria-pressed", String(choice.value === color));
+  }
+  $("graph-item-title").textContent = title;
+  $("graph-item-preview").textContent = preview;
+  $("graph-item-preview").hidden = !preview;
+  $("graph-item-open").textContent = note ? "Open note" : "Open file";
+  const connections = new Set();
+  for (const [a, b] of edges) {
+    if (a === id) connections.add(b);
+    if (b === id) connections.add(a);
+  }
+  const names = [...connections].map(id => [id, notes.get(id)?.title]).filter(([, title]) => title);
+  for (const item of state.data.files) {
+    if (connections.has(item.id)) names.push([item.id, item.mapTitle || item.name]);
+  }
+  names.sort((a, b) => a[1].localeCompare(b[1]));
+  $("graph-related-heading").textContent = names.length ? `Connections · ${names.length}` : "Connections";
+  const related = $("graph-related");
+  const linkKey = JSON.stringify([id, names]);
+  if (linkKey === related.dataset.links) return;
+  related.dataset.links = linkKey;
+  related.replaceChildren(...names.slice(0, 16).map(([id, title]) => {
+    const row = document.createElement("li");
+    row.append(button(title, () => inspectGraphItem(id, true), {title}));
+    return row;
+  }));
+  if (!names.length) related.append(emptyItem("No linked items"));
+}
+
+function setGraphNoteColor(color) {
+  const note = state.data.nodes.find(item => item.id === state.graphFocusId);
+  if (note && !note.locked) void run(() => updateNoteFields(note.id, {graphColor: color}));
+}
+
+for (const [name, color] of GRAPH_NOTE_COLORS) {
+  const swatch = button("", () => setGraphNoteColor(color), {title: name});
+  swatch.value = color;
+  swatch.setAttribute("aria-label", name);
+  swatch.style.setProperty("--swatch", color);
+  $("graph-note-swatches").append(swatch);
+}
+$("graph-note-color").addEventListener("change", event => setGraphNoteColor(event.target.value));
+$("graph-color-reset").addEventListener("click", () => setGraphNoteColor(""));
+
+function inspectGraphItem(id, fromSearch = false) {
+  if (!state.unlocked || state.trash) return;
+  if (!id) {
+    if (!state.graphFocusId) return;
+    state.graphFocusId = null;
+    state.focused = false;
+    graph.focusNode("");
+    renderGraph();
+    graph.fit();
+    return;
+  }
+  if (fromSearch) {
+    state.tag = null;
+    $("search").value = "";
+    state.graphGroup = "";
+    state.graphOrphans = false;
+    if (state.data.files.some(file => file.id === id)) state.showMapFiles = true;
+  }
+  state.graphFocusId = id;
+  renderGraph();
+  graph.resize();
+  syncGraphChrome();
+  if ($("graph-mode").value !== "list") graph.focusNode(id);
+}
+$("graph-inspector-close").addEventListener("click", () => {
+  inspectGraphItem(null);
+  ($("graph").hidden ? $("graph-mode") : $("graph")).focus({preventScroll: true});
+});
+$("graph-item-open").addEventListener("click", () => {
+  if (state.graphFocusId) void run(() => openGraphItem(state.graphFocusId));
+});
 
 function renderGraphList() {
   const selected = state.graphFocusId || state.note?.id;
@@ -697,7 +880,7 @@ function renderGraphList() {
     const li = document.createElement("li");
     const extra = labels.get(item.id);
     const control = button([item.title, item.topicLabel, extra?.join(", ")].filter(Boolean).join(" · "),
-      () => void run(() => openGraphItem(item.id)));
+      () => inspectGraphItem(item.id));
     const file = state.data.files.find(candidate => candidate.id === item.id);
     li.append(file ? draggableFile(control, file) : makeTrashDraggable(control, {kind: "note", id: item.id}));
     return li;
@@ -715,12 +898,22 @@ $("graph-group").addEventListener("change", event => {
   state.graphGroup = event.target.value;
   state.graphListLimit = 100;
   renderGraph();
+  graph.fit();
+});
+$("graph-grouping").addEventListener("change", event => {
+  state.graphGrouping = event.target.value;
+  state.graphGroup = "";
+  renderGraph();
+  graph.fit();
 });
 $("graph-mode").addEventListener("change", event => {
   const list = event.target.value === "list";
   $("graph").hidden = list;
   $("graph-list-panel").hidden = !list;
-  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "graph-search", "path-btn", "manual-graph", "relayout"]) {
+  $("graph-help").hidden = list;
+  $("graph-help").textContent = event.target.value === "3d" ? "Drag to orbit · Scroll or pinch to zoom" : "Drag to pan · Scroll or pinch to zoom";
+  $("graph").setAttribute("aria-label", event.target.options[event.target.selectedIndex].text + " knowledge graph");
+  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "path-btn", "manual-graph", "relayout", "zoom-in", "zoom-out", "graph-zoom"]) {
     $(id).hidden = list;
   }
   if (!list) {
@@ -1001,57 +1194,96 @@ function renderFiles() {
   renderInlineFiles();
 }
 
-// One read-only preview at a time: authenticated local requests, no public URLs.
+// Inline previews are anchored in the note body. Older files stay available below it.
 let inlineFile = null;
 function closeInlineFile() {
-  inlineFile?.view.close();
+  if (!inlineFile) return;
+  const {view, card} = inlineFile;
   inlineFile = null;
+  view.close();
+  card.querySelector(".note-file-toggle").setAttribute("aria-expanded", "false");
+  card.querySelector(".note-file-reader")?.remove();
 }
-function renderInlineFiles(openId = null) {
+
+function noteFileCard(file, note) {
+  const card = document.createElement("article");
+  card.className = "note-file-card";
+  card.dataset.fileId = file.id;
+  card.dataset.fileName = file.name;
+  const row = document.createElement("div"); row.className = "note-file-row";
+  const owner = file.noteId || note.id;
+  const toggle = button(file.name, () => void run(async () => {
+    await inlineFile?.view.flush();
+    if (inlineFile?.card === card) { closeInlineFile(); return; }
+    closeInlineFile();
+    toggle.setAttribute("aria-expanded", "true");
+    const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
+    const reader = document.createElement("div"), edits = document.createElement("div");
+    reader.className = "note-file-reader";
+    heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
+    edits.className = "viewer-tools note-file-edits";
+    reader.append(heading, edits, tools, body);
+    for (const type of ["keydown", "keyup", "input", "beforeinput", "paste", "cut", "drop"]) {
+      reader.addEventListener(type, event => event.stopPropagation());
+    }
+    card.append(reader);
+    const view = new FileViewer(body, tools, heading, request, openCanvasReference, {
+      ...mindMapActions, editHost: edits,
+      onAttachmentEdit: () => { invalidateImage(file.id); status("Edits saved to the vault."); },
+    });
+    inlineFile = {id: file.id, noteId: note.id, card, view};
+    void view.open(owner, file, !note.trashed && !note.locked && !file.managed);
+  }));
+  toggle.className = "note-file-toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-label", file.name);
+  const save = button("↓", () => void run(() => download(`/notes/${owner}/files/${file.id}`, file.name)), {title: "Download " + file.name});
+  save.className = "icon-btn note-file-download";
+  save.setAttribute("aria-label", "Download " + file.name);
+  const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
+  remove.className = "note-file-remove";
+  const menu = document.createElement("details"), more = document.createElement("summary"), actions = document.createElement("div");
+  menu.className = "menu note-file-menu";
+  menu.hidden = owner !== note.id;
+  more.className = "icon-btn";
+  more.textContent = "···";
+  more.setAttribute("aria-label", "Attachment actions");
+  actions.className = "dropdown";
+  actions.append(remove);
+  menu.append(more, actions);
+  row.append(toggle, save, menu);
+  card.append(row);
+  return card;
+}
+
+function renderInlineFiles() {
   const section = $("note-inline-files"), list = $("inline-file-list");
   const note = state.note;
   const files = !note || note.trashed || note.locked || state.trash || !state.unlocked ? [] :
-    note.attachments.filter(file => !file.trashed && fileType(file.name) !== "mindmap" && fileType(file.name) !== "canvas");
-  if (inlineFile && (inlineFile.noteId !== note?.id || !files.some(file => file.id === inlineFile.id))) closeInlineFile();
-  section.hidden = !files.length;
-  $("inline-file-count").textContent = String(files.length);
-  const existing = Array.from(list.children);
-  if (!openId && list.dataset.noteId === (note?.id || "") && existing.length === files.length &&
-      existing.every((card, index) => card.dataset.fileId === files[index].id &&
-        card.dataset.fileName === files[index].name &&
-        (card.querySelector(".note-file-toggle").getAttribute("aria-expanded") === "true") === (inlineFile?.id === files[index].id))) return;
-  list.dataset.noteId = note?.id || "";
-  const cards = files.map(file => {
-    if (inlineFile?.id === file.id) return inlineFile.card;
-    const card = document.createElement("article");
-    card.className = "note-file-card";
-    card.dataset.fileId = file.id;
-    card.dataset.fileName = file.name;
-    const row = document.createElement("div"); row.className = "note-file-row";
-    const toggle = button(file.name, () => {
-      if (inlineFile?.id === file.id) { closeInlineFile(); renderInlineFiles(); return; }
-      closeInlineFile(); renderInlineFiles(file.id);
-    });
-    toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
-    const expand = button("Open full", () => void run(() => openFile(file.noteId || note.id, file, note.id)));
-    const save = button("Download", () => void run(() => download(`/notes/${file.noteId || note.id}/files/${file.id}`, file.name)));
-    const owner = file.noteId || note.id;
-    const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
-    remove.className = "note-file-remove";
-    if (owner !== note.id) remove.hidden = true; // A referenced file belongs to another note.
-    row.append(toggle, expand, save, remove); card.append(row);
-    if (file.id === openId) {
-      toggle.setAttribute("aria-expanded", "true");
-      const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
-      heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
-      card.append(heading, tools, body);
-      const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
-      inlineFile = {id: file.id, noteId: note.id, card, view};
-      void view.open(file.noteId || note.id, file, false);
+    note.attachments.filter(file => !file.trashed && !["mindmap", "canvas"].includes(fileType(file.name)));
+  const byId = new Map(files.map(file => [file.id, file]));
+  if (inlineFile && (inlineFile.noteId !== note?.id || !byId.has(inlineFile.id) || !inlineFile.card.isConnected)) closeInlineFile();
+  const anchored = new Set();
+  if (!state.sourceMode) {
+    for (const slot of notionEditor.doc.querySelectorAll(".n-file-slot")) {
+      const file = byId.get(slot.dataset.fileId);
+      if (file) {
+        anchored.add(file.id);
+        if (slot.firstElementChild?.dataset.fileId !== file.id) slot.replaceChildren(noteFileCard(file, note));
+      } else if (slot.firstElementChild || !slot.textContent) {
+        slot.replaceChildren(document.createTextNode(`${slot.dataset.fileName} · File unavailable`));
+      }
     }
-    return card;
-  });
-  list.replaceChildren(...cards);
+  }
+  const remaining = files.filter(file => !anchored.has(file.id));
+  section.hidden = !remaining.length;
+  $("inline-file-count").textContent = String(remaining.length);
+  const existing = new Map([...list.children].map(card => [card.dataset.fileId, card]));
+  const cards = remaining.map(file => existing.get(file.id) || noteFileCard(file, note));
+  if (cards.length !== list.children.length || cards.some((card, index) => card !== list.children[index])) {
+    if (inlineFile && list.contains(inlineFile.card) && !cards.includes(inlineFile.card)) closeInlineFile();
+    list.replaceChildren(...cards);
+  }
 }
 
 function createInlineMindView(file, noteId) {
@@ -1150,28 +1382,23 @@ function setView(view) {
   state.view = view;
   if (VIEW_FEATURES[view]) track(VIEW_FEATURES[view]);
   if (view === "note" && state.note) restoreInlineMindMap(state.note.id);
-  if (["note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
+  if (["map", "note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
     state.sidebar = false;
     $("workspace").classList.add("sidebar-closed");
     $("toggle-sidebar").setAttribute("aria-pressed", "false");
   }
-  const splitActive = state.split && (view === "map" || view === "note") && Boolean(state.note);
-  document.querySelector(".stage")?.classList.toggle("is-split", splitActive);
-  $("toggle-split")?.setAttribute("aria-pressed", String(state.split));
   $("home-panel").hidden = view !== "home";
   $("nav-home").setAttribute("aria-pressed", String(view === "home"));
-  $("map-panel").hidden = !splitActive && view !== "map";
+  $("map-panel").hidden = view !== "map";
   $("db-panel").hidden = view !== "db";
   $("mind-library").hidden = view !== "mind";
-  $("reading-panel").hidden = !splitActive && view !== "note";
-  if ($("reading-panel").hidden && inlineFile) { closeInlineFile(); renderInlineFiles(); }
+  $("reading-panel").hidden = view !== "note";
   $("viewer-panel").hidden = view !== "file";
-  $("tab-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
-  $("nav-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
+  $("tab-map").setAttribute("aria-pressed", String(view === "map"));
+  $("nav-map").setAttribute("aria-pressed", String(view === "map"));
   $("nav-mind").setAttribute("aria-pressed", String(view === "mind"));
-  $("tab-db").setAttribute("aria-pressed", String(view === "db"));
   syncPlanningNav();
-  if (view === "map" || splitActive) { graph.resize(); graph.startLoop(); }
+  if (view === "map") { graph.resize(); graph.startLoop(); }
   if (view === "home") renderHomeView();
   if (view === "db") dbView.render();
   if (view === "mind") renderMindMaps();
@@ -1436,6 +1663,7 @@ function setSourceMode(source) {
   $("font-size-select").disabled = source || Boolean(state.note?.trashed || state.note?.locked);
   for (const control of document.querySelectorAll('[data-note-format]')) control.disabled = $("font-size-select").disabled;
   if (!source) notionEditor.setValue($("body").value, Boolean(state.note?.trashed || state.note?.locked));
+  renderInlineFiles();
 }
 
 function notePrefix() {
@@ -1746,7 +1974,8 @@ async function flushNote() {
 async function flush() {
   if (!await flushNote()) return false;
   try {
-    await Promise.all([viewer.active?.markup?.flush(), ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
+    await Promise.all([viewer.flush(), inlineFile?.view.flush(),
+      ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
     return true;
   } catch (error) {
     if (state.unlocked) status(error.message, true);
@@ -1948,7 +2177,7 @@ async function openAgentModal() {
   const cfg = await request("/agent/config");
   updateAgentModalUI(cfg);
   $("agent-dialog").showModal();
-  await refreshAgentProposals();
+  await Promise.all([refreshAgentProposals(), refreshMemoryBank()]);
 }
 
 function updateAgentModalUI(cfg) {
@@ -1960,6 +2189,8 @@ function updateAgentModalUI(cfg) {
   $("agent-key").type = "password";
   $("agent-key-show").textContent = "Show key";
   $("agent-url").value = cfg.url;
+  $("agent-private-address").hidden = !cfg.privateMcpUrl;
+  $("agent-private-url").value = cfg.privateMcpUrl || "";
   $("agent-key").value = cfg.key;
   $("agent-python-snippet").textContent =
 `import urllib.request, urllib.parse, json
@@ -1984,6 +2215,45 @@ def get_brain_context(query: str, max_chars: int = 10000) -> str:
   }, null, 2);
 }
 
+let memoryBankSequence = 0;
+async function refreshMemoryBank(change) {
+  const sequence = ++memoryBankSequence;
+  const query = new URLSearchParams({q: $("memory-recall").value});
+  const {facts, brief} = await request("/memory?" + query, change ? {body: change} : undefined);
+  if (!$("agent-dialog").open || sequence !== memoryBankSequence) return;
+  const render = (fact, canRemove) => {
+    const row = document.createElement("li");
+    row.append(document.createTextNode(fact.text));
+    if (fact.noteId) row.append(button(fact.noteTitle || "Open source note", () => {
+      $("agent-dialog").close();
+      void run(() => openNote(fact.noteId, false, "note"));
+    }));
+    if (canRemove) row.append(button("Remove fact", () => {
+      if (window.confirm("Remove this fact from shared memory?")) {
+        void run(() => refreshMemoryBank({action: "forget", id: fact.id}));
+      }
+    }));
+    return row;
+  };
+  $("memory-results").replaceChildren(...facts.map(fact => render(fact, true)));
+  $("memory-brief-heading").hidden = $("memory-brief").hidden = !brief.date;
+  $("memory-brief-heading").textContent = brief.date ? `Nightly brief · ${brief.date}` : "";
+  $("memory-brief").replaceChildren(...brief.facts.map(fact => render(fact, false)));
+}
+$("memory-fact-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const input = $("memory-fact");
+  void run(async () => {
+    await refreshMemoryBank({text: input.value});
+    input.value = "";
+  });
+});
+let memoryLookup;
+$("memory-recall").addEventListener("input", () => {
+  clearTimeout(memoryLookup);
+  memoryLookup = setTimeout(() => void run(() => refreshMemoryBank()), 120);
+});
+
 async function refreshAgentProposals() {
   const panel = $("agent-review");
   const message = $("agent-review-status");
@@ -1994,7 +2264,8 @@ async function refreshAgentProposals() {
   for (const proposal of proposals) {
     const section = document.createElement("section");
     const title = document.createElement("h3");
-    title.textContent = (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
+    title.textContent = proposal.action === "memory" ? "Save memory fact" :
+      (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
     const content = document.createElement("pre");
     content.textContent = (proposal.tags?.length ? proposal.tags.map(tag => "#" + tag).join(" ") + "\n\n" : "")
       + proposal.text;
@@ -2005,9 +2276,11 @@ async function refreshAgentProposals() {
         renderEditor(await request(`/notes/${result.note.id}`));
       }
       if (result.note) await refresh();
+      if (result.fact) await refreshMemoryBank();
       await refreshAgentProposals();
     };
     for (const [label, decision] of [["Reject", "reject"], ["Approve", "approve"]]) {
+      if (proposal.unavailable && decision === "approve") continue;
       const control = button(label, () => void (async () => {
         control.disabled = true;
         try { await process(decision); }
@@ -2039,6 +2312,11 @@ $("agent-rotate").addEventListener("click", () => void run(async () => {
   await refreshAgentProposals();
 }));
 $("agent-dialog").addEventListener("close", () => {
+  clearTimeout(memoryLookup);
+  ++memoryBankSequence;
+  $("memory-results").replaceChildren();
+  $("memory-brief").replaceChildren();
+  $("memory-recall").value = $("memory-fact").value = "";
   $("agent-key").type = "password";
   $("agent-key").value = "";
   $("agent-key-show").textContent = "Show key";
@@ -2371,14 +2649,36 @@ async function importFolder(files) {
   }
 }
 
-async function attachFiles(files, {embedImages = false} = {}) {
+function captureAttachmentPoint(event = null) {
+  if (state.sourceMode) return {offset: $("body").selectionStart};
+  const doc = notionEditor.doc;
+  let range = null;
+  if (event) {
+    const at = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+    if (at && doc.contains(at.offsetNode)) {
+      range = document.createRange();
+      range.setStart(at.offsetNode, at.offset);
+    } else {
+      range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    }
+  } else {
+    const selection = window.getSelection();
+    if (selection?.rangeCount) range = selection.getRangeAt(0).cloneRange();
+  }
+  if (range && doc.contains(range.endContainer)) {
+    range.collapse(false);
+    return {range};
+  }
+  return {};
+}
+
+async function attachFiles(files, placement = null) {
   if (!files.length || state.upload || !state.unlocked) return;
   const large = files.find(file => file.size > MAX_ATTACHMENT);
   if (large) throw new Error(`“${large.name}” exceeds the 64 MiB attachment limit.`);
   const controller = new AbortController();
   const session = state.session;
-  let attached = 0, target = null, toOpen = null;
-  const embeddedLines = [];
+  let attached = 0, target = null, lastBlock = null;
   state.upload = controller;
   updatePickers();
   try {
@@ -2392,24 +2692,27 @@ async function attachFiles(files, {embedImages = false} = {}) {
       const res = await request(`/notes/${target}/files?${new URLSearchParams({name: file.name})}`, {file, signal: controller.signal});
       if (!state.unlocked || state.session !== session) return;
       attached++;
-      if (state.note?.id === target && !state.note.attachments.some(item => item.id === res.id)) {
-        state.note.attachments.push(res);
-      }
-      // Show the first document (PDF, Word, Excel, PowerPoint...) right away instead of only listing it.
-      if (!toOpen && OPEN_ON_UPLOAD.has(fileType(res.name)) && !(embedImages && fileType(res.name) === "image")) toOpen = res;
-      if (embedImages && /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name)) {
-        const alt = res.name.replace(/[\[\]]/g, "");
-        embeddedLines.push(`![${alt}](attachment:${res.id})`);
+      if (state.note?.id !== target || state.note.attachments.some(item => item.id === res.id)) continue;
+      state.note.attachments.push(res);
+      if (!placement || ["mindmap", "canvas"].includes(fileType(res.name))) continue;
+      const label = res.name.replaceAll("[", "［").replaceAll("]", "］");
+      const image = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name);
+      const line = `${image ? "!" : ""}[${label}](attachment:${res.id})`;
+      if (state.sourceMode) {
+        const input = $("body");
+        const offset = Math.min(input.value.length, placement.offset ?? input.value.length);
+        const before = input.value.slice(0, offset).trimEnd();
+        const after = input.value.slice(offset).trimStart();
+        input.value = [before, line, after].filter(Boolean).join("\n\n");
+        placement.offset = before.length ? before.length + 2 + line.length : line.length;
+        input.setSelectionRange(placement.offset, placement.offset);
+        scheduleSave();
+      } else {
+        lastBlock = notionEditor.insertAttachment(line, placement.range, lastBlock);
       }
     }
-    if (embeddedLines.length && state.note?.id === target && !state.note.trashed) {
-      const current = $("body").value;
-      const next = current ? `${current.trimEnd()}\n\n${embeddedLines.join("\n\n")}` : embeddedLines.join("\n\n");
-      $("body").value = next;
-      if (!state.sourceMode) notionEditor.setValue(next, false);
-      scheduleSave();
-    }
-    status(embeddedLines.length ? "Image inserted into note." : "Files attached.");
+    if (placement && !await flushNote()) throw new Error("The files are attached. Save their placement again before closing the note.");
+    status("Files attached.");
   } catch (error) {
     if (attached && state.session === session) {
       throw new Error(`${attached} of ${files.length} files attached. ${error.message}`);
@@ -2424,12 +2727,7 @@ async function attachFiles(files, {embedImages = false} = {}) {
       if (state.library === "files") await run(refreshFiles);
     }
   }
-  if (toOpen && state.unlocked && state.session === session && state.note?.id === target) {
-    closeInlineFile(); renderInlineFiles(toOpen.id);
-    $("note-inline-files").scrollIntoView({block: "nearest"});
-  }
 }
-const OPEN_ON_UPLOAD = new Set(["pdf", "office", "image", "media", "text"]);
 
 // Prevent browser from navigating away when dropping OS files anywhere on the window
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -2448,7 +2746,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("drop", e => { if (isOsFileDrag(e)) { e.preventDefault(); clearDropHint(); } });
   window.addEventListener("dragend", clearDropHint);
 
-  const bindFileDropZone = (element, {embedImages = false} = {}) => {
+  const bindFileDropZone = (element, inline = false) => {
     if (!element) return;
     let depth = 0;
     element.addEventListener("dragenter", e => {
@@ -2483,18 +2781,22 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const folders = await droppedFolders(entries);
           for (const files of folders) await importFolder(files);
         });
-      } else if (dropped.length) void run(() => attachFiles(dropped, {embedImages}));
+      } else if (dropped.length) {
+        const placement = inline ? captureAttachmentPoint(e) : null;
+        void run(() => attachFiles(dropped, placement));
+      }
     });
   };
-  bindFileDropZone($("reading-panel"), {embedImages: true});
-  bindFileDropZone(document.querySelector("aside.editor"), {embedImages: false});
-  bindFileDropZone(document.querySelector("aside.library"), {embedImages: false});
+  bindFileDropZone($("reading-panel"), true);
+  bindFileDropZone(document.querySelector("aside.editor"));
+  bindFileDropZone(document.querySelector("aside.library"));
   $("reading-panel")?.addEventListener("paste", e => {
     if (!state.unlocked || !state.note || state.note.trashed) return;
     const imgFiles = Array.from(e.clipboardData?.files || []).filter(f => /^image\//i.test(f.type));
     if (!imgFiles.length) return;
     e.preventDefault();
-    void run(() => attachFiles(imgFiles, {embedImages: true}));
+    const placement = captureAttachmentPoint();
+    void run(() => attachFiles(imgFiles, placement));
   });
 }
 
@@ -2570,15 +2872,6 @@ applyTheme(state.theme);
 $("cycle-theme")?.addEventListener("click", () => {
   const idx = THEMES.findIndex(([k]) => k === state.theme);
   applyTheme(THEMES[(idx + 1) % THEMES.length][0]);
-});
-
-$("toggle-split")?.addEventListener("click", () => {
-  state.split = !state.split;
-  if (state.split && !state.note && state.data.nodes.length) {
-    void run(() => openNote(state.data.nodes[0].id, false, "note"));
-  } else {
-    setView(state.view);
-  }
 });
 
 function toggleZen() {
@@ -2814,7 +3107,14 @@ $("cycle-cover").addEventListener("click", () => {
   dialog.showModal();
 });
 $("close-cover-dialog").addEventListener("click", () => $("note-cover-dialog").close());
-$("note-add-attachment").addEventListener("click", () => $("attachment-file").click());
+let attachmentPlacement = null;
+$("note-add-attachment").addEventListener("pointerdown", () => {
+  attachmentPlacement = captureAttachmentPoint();
+});
+$("note-add-attachment").addEventListener("click", event => {
+  if (event.detail === 0 || !attachmentPlacement) attachmentPlacement = captureAttachmentPoint();
+  $("attachment-file").click();
+});
 function applyNoteWidth(wide) {
   $("reading-panel").classList.toggle("note-wide", wide);
   $("note-width").setAttribute("aria-pressed", String(wide));
@@ -3038,7 +3338,6 @@ $("nav-mind").addEventListener("click", () => void run(openMindMaps));
 $("nav-db").addEventListener("click", () => openPlanning("table"));
 
 
-$("tab-db").addEventListener("click", () => setView("db"));
 $("tab-file").addEventListener("click", () => { if (viewer.active) setView("file"); });
 $("daily-note").addEventListener("click", () => void run(openDailyNote));
 $("open-templates").addEventListener("click", () => openTemplateModal());
@@ -3048,6 +3347,11 @@ $("show-files").addEventListener("click", () => setLibrary(state.library === "fi
 $("living-toggle").addEventListener("click", () => {
   $("living-toggle").setAttribute("aria-pressed", String(graph.toggleLiving()));
 });
+$("graph-flow").addEventListener("click", () => {
+  graph.flow = !graph.flow;
+  $("graph-flow").setAttribute("aria-pressed", String(graph.flow));
+  graph.startLoop();
+});
 function setGraphControlsOpen(open) {
   const pill = $("graph-controls");
   const body = $("graph-controls-body");
@@ -3056,19 +3360,26 @@ function setGraphControlsOpen(open) {
   pill.classList.toggle("is-collapsed", !open);
   body.hidden = !open;
   toggle.setAttribute("aria-expanded", String(open));
-  try { localStorage.setItem("xotira-graph-pill", open ? "open" : "closed"); } catch {}
 }
 $("graph-controls-toggle")?.addEventListener("click", () => {
   const open = $("graph-controls-body")?.hidden === true;
   setGraphControlsOpen(open);
 });
-setGraphControlsOpen((() => { try { return localStorage.getItem("xotira-graph-pill") === "open"; } catch { return false; } })());
+document.addEventListener("pointerdown", event => {
+  if (!$("graph-controls").contains(event.target)) setGraphControlsOpen(false);
+  if (!$("graph-tools").contains(event.target)) $("graph-legend").open = false;
+}, true);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("graph-controls-body").hidden) {
+    setGraphControlsOpen(false);
+    $("graph-controls-toggle").focus();
+  }
+});
 $("relayout").addEventListener("click", () => {
   state.manualGraph = false;
   graph.manualPlacement = false;
   $("manual-graph").setAttribute("aria-pressed", "false");
   if (!state.focused) state.graphFocusId = null;
-  $("graph-search").value = "";
   $("path-result").textContent = "";
   renderGraph();
   graph.relayout();
@@ -3080,6 +3391,8 @@ $("manual-graph").addEventListener("click", () => {
   renderGraph();
 });
 $("fit").addEventListener("click", () => graph.fit());
+$("zoom-in").addEventListener("click", () => graph.zoom(1.25));
+$("zoom-out").addEventListener("click", () => graph.zoom(0.8));
 $("snapshot-btn").addEventListener("click", () => void run(() =>
   saveBlob(dataUrlBlob(graph.exportPNG()), `MemoryMap-Graph-${todayISO()}.png`)
 ));
@@ -3091,34 +3404,6 @@ $("labels").addEventListener("click", () => {
 $("focus").addEventListener("click", () => { state.focused = !state.focused; renderGraph(); graph.fit(); });
 $("depth").addEventListener("change", () => { renderGraph(); graph.fit(); });
 $("map-files").addEventListener("click", () => { state.showMapFiles = !state.showMapFiles; renderGraph(); });
-$("graph-search").addEventListener("keydown", e => {
-  if (e.key !== "Enter") return;
-  e.preventDefault();
-  const query = formatTitle(e.target.value);
-  const candidates = [...state.data.nodes, ...state.data.files];
-  const match = candidates.find(item => formatTitle(item.title || item.mapTitle || item.name) === query) ||
-    candidates.find(item => formatTitle(item.title || item.mapTitle || item.name).includes(query));
-  if (!query || !match) {
-    if (query) status("Node not found.", true);
-    return;
-  }
-  if (state.tag || $("search").value) {
-    state.tag = null;
-    $("search").value = "";
-  }
-  state.graphFocusId = match.id;
-  state.graphGroup = "";
-  if (match.name) state.showMapFiles = true;
-  status("");
-  renderGraph();
-  graph.focusNode(match.id);
-});
-$("graph-search").addEventListener("input", () => {
-  if ($("graph-search").value.trim()) return;
-  state.graphFocusId = null;
-  graph.focusNode("");
-  renderGraph();
-});
 $("path-btn").addEventListener("click", () => openPathModal());
 $("path-cancel").addEventListener("click", () => $("path-dialog").close());
 $("path-clear").addEventListener("click", () => { graph.clearPath(); $("path-result").textContent = ""; });
@@ -3219,7 +3504,10 @@ $("folder-input").addEventListener("change", () => {
 const fileMenu = $("file-menu");
 const stageBar = fileMenu.closest(".stage-bar");
 const compactActions = $("compact-actions");
-const workspaceActions = ["focus-timer", "toggle-split", "toggle-zen", "cycle-theme", "open-a11y", "language-menu", "emergency-lock"].map($).filter(Boolean);
+const workspaceActions = ["focus-timer", "toggle-zen", "language-menu"].map($);
+const workspaceSettings = ["cycle-theme", "open-a11y", "emergency-lock"].map($);
+compactActions.append(...workspaceSettings);
+compactActions.hidden = false;
 let compactMode;
 function placeWorkspaceActions() {
   const width = stageBar.clientWidth;
@@ -3232,7 +3520,6 @@ function placeWorkspaceActions() {
   const focused = document.activeElement;
   if (compact) compactActions.append(...workspaceActions);
   else fileMenu.before(...workspaceActions);
-  compactActions.hidden = !compact;
   if (compact && workspaceActions.includes(focused)) {
     fileMenu.open = true;
     focused.focus();
@@ -3242,27 +3529,28 @@ new ResizeObserver(placeWorkspaceActions).observe(stageBar);
 placeWorkspaceActions();
 
 const noteMore = $("note-more"), noteBar = noteMore.closest(".note-bar");
-const secondaryNoteActions = ["note-ai-chat", "note-mind-new", "word-goal-btn", "voice-note", "pin-note", "lock-note-btn", "share-note", "study-note", "note-history", "print-note", "draw-note", "toggle-source"].map($);
-const noteActionHomes = secondaryNoteActions.map(el => {
+const secondaryNoteActions = ["note-ai-chat", "word-goal-btn", "voice-note", "lock-note-btn", "share-note", "study-note", "note-history", "print-note", "draw-note", "toggle-source"].map($);
+const compactNoteActions = ["note-mind-new", "pin-note"].map($);
+const noteActionHomes = compactNoteActions.map(el => {
   const marker = document.createComment(el.id); el.before(marker); return marker;
 });
+$("note-more-actions").append(...secondaryNoteActions);
+noteMore.hidden = false;
 let compactNoteMode;
 function placeNoteActions() {
   const width = noteBar.clientWidth;
   if (!width) return;
-  const compact = width < 850;
+  const compact = width < 510;
   if (compact === compactNoteMode) return;
   compactNoteMode = compact;
   const focused = document.activeElement;
   if (compact) {
-    $("note-more-actions").append(...secondaryNoteActions);
-    noteMore.hidden = false;
-    if (secondaryNoteActions.includes(focused)) { noteMore.open = true; focused.focus(); }
+    $("note-more-actions").prepend(...compactNoteActions);
+    if (compactNoteActions.includes(focused)) { noteMore.open = true; focused.focus(); }
   } else {
     noteMore.open = false;
-    secondaryNoteActions.forEach((el, i) => noteActionHomes[i].after(el));
-    noteMore.hidden = true;
-    if (secondaryNoteActions.includes(focused)) focused.focus();
+    compactNoteActions.forEach((el, i) => noteActionHomes[i].after(el));
+    if (compactNoteActions.includes(focused)) focused.focus();
   }
 }
 new ResizeObserver(placeNoteActions).observe(noteBar);
@@ -3392,6 +3680,15 @@ $("import-zip-file").addEventListener("change", event => {
   });
 });
 $("export-brain").addEventListener("click", () => void run(() => exportUnencrypted("/export/brain", "MemoryMap-Brain.json")));
+$("export-ai-workspace").addEventListener("click", () => void run(() => exportUnencrypted("/export/ai-workspace", "MemoryMap-AI-Workspace.zip")));
+$("copy-ai-note").addEventListener("click", () => void run(async () => {
+  const note = state.note?.id;
+  if (!note) throw new Error("Open a note to copy it for AI.");
+  if (!await flush()) return;
+  const {text} = await request(`/notes/${note}?view=ai-copy`);
+  await navigator.clipboard.writeText(text);
+  status("Current note copied as Markdown.");
+}));
 $("import").addEventListener("click", () => $("import-files").click());
 $("import-files").addEventListener("change", () => {
   const files = Array.from($("import-files").files); $("import-files").value = "";
@@ -3406,9 +3703,12 @@ $("import-files").addEventListener("change", () => {
 for (const id of ["attachment-file", "library-file-input"]) {
   $(id).addEventListener("change", () => {
     const files = Array.from($(id).files); $(id).value = "";
-    void run(() => attachFiles(files));
+    const placement = id === "attachment-file" ? attachmentPlacement : null;
+    attachmentPlacement = null;
+    void run(() => attachFiles(files, placement));
   });
 }
+$("attachment-file").addEventListener("cancel", () => { attachmentPlacement = null; });
 
 // Both close controls flush the captured viewer before releasing its resources.
 async function closeFileTab() {
@@ -3442,7 +3742,9 @@ async function closeFileTab() {
 $("viewer-close").addEventListener("click", () => void run(closeFileTab));
 $("tab-file-close").addEventListener("click", () => void run(closeFileTab));
 $("note-attachments").addEventListener("click", () => {
-  if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
+  const first = notionEditor.doc.querySelector(".n-file-slot .note-file-card");
+  if (first && !state.sourceMode) first.scrollIntoView({block: "center", behavior: "smooth"});
+  else if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
   else { setInspector(true); $("files").focus({preventScroll: true}); }
 });
 $("viewer-trash").addEventListener("click", () => {
@@ -3862,11 +4164,15 @@ for (const id of ["clipper-close", "clip-cancel"]) $(id)?.addEventListener("clic
 
 const mirrorDialog = $("mirror-dialog");
 function renderMirrorStatus(cfg) {
-  $("mirror-dir").value = cfg.dir || "";
+  $("mirror-dir").value = cfg.dir || cfg.suggestedDir || "";
   $("mirror-enabled").checked = Boolean(cfg.enabled);
   $("mirror-status").textContent = cfg.lastSync
     ? `Last synced: ${cfg.lastSync.replace("T", " ")} (${cfg.files || 0} files)`
     : "Not synced yet.";
+  if (cfg.error) {
+    $("mirror-error").textContent = cfg.error;
+    $("mirror-error").hidden = false;
+  }
 }
 $("open-mirror")?.addEventListener("click", () => void run(async () => {
   $("mirror-error").hidden = true;

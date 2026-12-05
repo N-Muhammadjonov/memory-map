@@ -29,16 +29,16 @@ On Mac, check **Apple menu → About This Mac** to identify your processor. Wind
 - **Mind maps and 3D graph:** organize ideas visually and explore connections between notes.
 - **Planning and productivity:** calendars, reminders, roadmaps, databases, Kanban boards, daily notes, and a focus timer.
 - **Learning tools:** flashcards, spaced repetition, and 28 built-in templates.
-- **Documents and attachments:** preview supported PDFs, images, and Office documents within a note; download originals or move attachments to Trash. Office previews are read-only.
+- **Documents and attachments:** place previews inside notes, edit supported DOCX paragraphs and PDF form fields, or save an edited copy back to the same attachment. Desktop apps can open supported formats in the installed editor.
 - **Personalization:** 40 themed page covers, page icons, workspace themes, and responsive panels.
 - **Import and export:** bring in Markdown notes and supported Obsidian or Notion exports; create encrypted backups and portable exports.
 
-## What's new in V52
+## What's new in V53
 
-- With spelling enabled, Space corrects a clear one-letter English typo. Click a red dotted underline to choose a correction for a more complex or ambiguous typo.
-- Spelling and suggestions run on your device. Use Undo to reverse a correction.
-- All 40 cover themes have illustrated, offline previews. Existing notes keep their chosen themes.
-- Language, theme, and spelling settings save together even when changed in quick succession.
+- English spelling can detect mixed English and Uzbek text. Choose the note language explicitly when needed. Corrections have an Undo button above the word.
+- The cover shows the complete image at its original proportions.
+- On a desktop, the default workspace is in `Documents/Memory Map Vaults`. An existing default vault is copied there on the first launch. Daily encrypted backups are kept in its `Backups` folder.
+- A shared encrypted memory bank can serve approved facts, notes, and a nightly brief through an optional private MCP connection. See [Shared memory setup](docs/SHARED_MEMORY.md).
 
 ## Privacy and your account
 
@@ -48,6 +48,6 @@ Notes and attachments are stored locally in an encrypted vault. Back up your vau
 
 ## Updates and support
 
-Use the in-app update controls or download the newest published version from [Releases](https://github.com/N-Muhammadjonov/memory-map/releases). Existing encrypted vaults stay in their usual location when updating.
+Use the in-app update controls or download the newest published version from [Releases](https://github.com/N-Muhammadjonov/memory-map/releases). After V53 copies an existing default desktop vault, keep using the copy in Documents. Android vaults stay in app storage and can be exported as encrypted backups.
 
 For bug reports and feature suggestions, use [GitHub Issues](https://github.com/N-Muhammadjonov/memory-map/issues). Include your operating system, app version, and a description of the problem. Do not include passwords, recovery keys, or private note contents.

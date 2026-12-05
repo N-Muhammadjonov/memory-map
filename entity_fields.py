@@ -46,6 +46,8 @@ def clean_field(name: str, value: Any) -> str | list[Relationship]:
         raise ValueError(name)
     if name in CHOICES and value in CHOICES[name]:
         return value
+    if name == "graphColor" and (not value or re.fullmatch(r"#[0-9a-fA-F]{6}", value)):
+        return value.lower()
     if name == "icon" and len(value) <= 64 and all(char.isprintable() for char in value):
         value.encode("utf-8")
         return value

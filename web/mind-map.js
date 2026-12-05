@@ -113,9 +113,20 @@ export class MindMapBoard {
       if (this.color.value) topic.color = this.color.value;
       else delete topic.color;
     }));
-    tools.replaceChildren(this.shape, this.color, this.addChild, this.addSibling, this.deleteBranch, this.back, this.forward, switchView, ...this.zoomControls,
-      button("Markdown", () => this.export(false)),
-      button("Export mind map", () => this.export(true)), this.saveStatus, this.retry, this.reload);
+    const group = (label, ...controls) => {
+      const section = el("div", undefined, "mind-tool-group");
+      section.setAttribute("role", "group");
+      section.setAttribute("aria-label", label);
+      section.append(...controls);
+      return section;
+    };
+    this.addChild.classList.add("primary");
+    const exportMenu = el("details", undefined, "mind-export");
+    exportMenu.append(el("summary", "Export"), group("Export format", button("Markdown", () => this.export(false)),
+      button("Mind map file", () => this.export(true))));
+    tools.replaceChildren(group("Branches", this.addChild, this.addSibling, this.deleteBranch),
+      group("Appearance", this.shape, this.color), group("History", this.back, this.forward),
+      group("View", switchView, ...this.zoomControls), exportMenu, this.saveStatus, this.retry, this.reload);
 
     this.main = el("div", undefined, "mind-workspace");
     this.scroll = el("section", undefined, "mind-scroll");
@@ -850,6 +861,7 @@ export class MindMapBoard {
       if (event.button !== 0 || !event.isPrimary || event.target.closest("button, textarea")) return;
       pan = {id: event.pointerId, x: event.clientX + this.scroll.scrollLeft, y: event.clientY + this.scroll.scrollTop};
       this.scroll.setPointerCapture(event.pointerId);
+      this.scroll.classList.add("is-panning");
     });
     this.scroll.addEventListener("pointermove", event => {
       if (pan?.id === event.pointerId) {
@@ -871,7 +883,10 @@ export class MindMapBoard {
       this.drawEdges();
     });
     const finish = event => {
-      if (pan?.id === event.pointerId) pan = null;
+      if (pan?.id === event.pointerId) {
+        pan = null;
+        this.scroll.classList.remove("is-panning");
+      }
       const drag = this.drag;
       if (drag?.id !== event.pointerId) return;
       this.drag = null;
@@ -905,6 +920,7 @@ export class MindMapBoard {
       event.preventDefault();
       if (this.drag) finish({pointerId: this.drag.id, type: "pointercancel"});
       pan = null;
+      this.scroll.classList.remove("is-panning");
       pinch = {distance: Math.max(1, distance(event.touches)), zoom: this.zoom};
     }, {passive: false});
     this.scroll.addEventListener("touchmove", event => {
@@ -930,8 +946,9 @@ export class MindMapBoard {
   updateSize() {
     const contentWidth = Math.ceil(this.layout.width * this.zoom);
     const contentHeight = Math.ceil(this.layout.height * this.zoom);
-    const width = Math.max(this.scroll.clientWidth || 0, contentWidth);
-    const height = Math.max(this.scroll.clientHeight || 0, contentHeight);
+    const viewWidth = this.scroll.clientWidth, viewHeight = this.scroll.clientHeight;
+    const width = Math.max(viewWidth, contentWidth) + viewWidth * 2;
+    const height = Math.max(viewHeight, contentHeight) + viewHeight * 2;
     this.planeX = (width - contentWidth) / 2;
     this.planeY = (height - contentHeight) / 2;
     this.plane.style.left = this.planeX + "px";

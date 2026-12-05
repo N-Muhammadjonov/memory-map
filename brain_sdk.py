@@ -7,7 +7,7 @@ import os
 from typing import Any
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -20,7 +20,7 @@ class XotiraBrain:
     def __init__(self, url: str | None = None, key: str | None = None) -> None:
         self.url = (url or os.environ.get("XOTIRA_BRAIN_URL", "")).rstrip("/")
         self.key = key or os.environ.get("XOTIRA_BRAIN_KEY", "")
-        self.opener = build_opener(NoRedirect())
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
     def _request(self, path: str, *, query: dict[str, Any] | None = None,
                  body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -62,3 +62,12 @@ class XotiraBrain:
 
     def stats(self) -> dict[str, Any]:
         return self._request("stats")
+
+    def recall(self, query: str, limit: int = 10) -> dict[str, Any]:
+        return self._request("memory/recall", query={"q": query, "limit": limit})
+
+    def retain(self, text: str, note_id: str | None = None) -> dict[str, Any]:
+        return self._request("memory/retain", body={"text": text, "noteId": note_id})
+
+    def brief(self) -> dict[str, Any]:
+        return self._request("memory/brief")

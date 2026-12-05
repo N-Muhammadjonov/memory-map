@@ -6,6 +6,7 @@ import os
 from PyInstaller.utils.hooks import collect_submodules, collect_dynamic_libs, collect_data_files, copy_metadata
 
 hidden = collect_submodules("cryptography.hazmat.primitives.kdf") + ["yaml"]
+pdfium_data = collect_data_files("pypdfium2") + collect_data_files("pypdfium2_raw") + copy_metadata("pypdfium2")
 
 voice_data = []
 voice_binaries = []
@@ -13,25 +14,25 @@ if sys.platform == "linux":
     voice_data = [("models/voice-en", "models/voice-en")]
     voice_binaries = collect_dynamic_libs("vosk")
 elif sys.platform == "darwin":
-    hidden += ["Speech", "AVFoundation", "PyObjCTools.AppHelper"]
+    hidden += ["Speech", "AVFoundation", "Vision", "PyObjCTools.AppHelper"]
 
 version = None
 if sys.platform == "win32":  # publisher shown in the file's Properties and in Windows' security prompt (once signed)
     from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
                                                      VarFileInfo, VarStruct, VSVersionInfo)
     version = VSVersionInfo(
-        ffi=FixedFileInfo(filevers=(52, 0, 0, 0), prodvers=(52, 0, 0, 0)),
+        ffi=FixedFileInfo(filevers=(53, 0, 0, 0), prodvers=(53, 0, 0, 0)),
         kids=[StringFileInfo([StringTable("040904B0", [
             StringStruct("CompanyName", "Nurmuhammad"), StringStruct("FileDescription", "Memory map"),
-            StringStruct("ProductName", "Memory map"), StringStruct("ProductVersion", "52"),
+            StringStruct("ProductName", "Memory map"), StringStruct("ProductVersion", "53"),
             StringStruct("LegalCopyright", "Nurmuhammad"), StringStruct("OriginalFilename", "MemoryMap.exe")])]),
               VarFileInfo([VarStruct("Translation", [1033, 1200])])])
 
 a = Analysis(
     ["app.py"],
     pathex=["."],
-    datas=[("web", "web"), ("brain_bridge.py", "."), ("ai/prompts", "ai/prompts")] + collect_data_files("certifi") + collect_data_files("cmudict") + copy_metadata("cmudict") + voice_data,
-    binaries=voice_binaries,
+    datas=[("web", "web"), ("brain_bridge.py", "."), ("ai/prompts", "ai/prompts")] + collect_data_files("certifi") + collect_data_files("cmudict") + copy_metadata("cmudict") + voice_data + pdfium_data,
+    binaries=voice_binaries + collect_dynamic_libs("pypdfium2_raw"),
     hiddenimports=hidden,
     excludes=["tkinter", "unittest", "pydoc"],
 )
@@ -48,8 +49,8 @@ if sys.platform == "darwin":
                   console=False, upx=False, codesign_identity=mac_identity)
     app_dir = COLLECT(app_exe, a.binaries, a.datas, strip=False, upx=False, name="MemoryMapGUI")
     app_bundle = BUNDLE(app_dir, name="Memory map.app", icon="assets/memory-map.icns",
-                        bundle_identifier="com.memorymap.app", version="52.0",
+                        bundle_identifier="com.memorymap.app", version="53.0",
                         info_plist={"CFBundleDisplayName": "Memory map", "CFBundleName": "Memory map",
-                                    "CFBundleVersion": "52", "NSHighResolutionCapable": True,
+                                    "CFBundleVersion": "53", "NSHighResolutionCapable": True,
                                     "NSMicrophoneUsageDescription": "Memory map uses your microphone when you choose Voice to dictate a note.",
                                     "NSSpeechRecognitionUsageDescription": "Memory map converts your speech to note text when you choose Voice."})

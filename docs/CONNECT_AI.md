@@ -18,4 +18,4 @@ Tayyor executable ham --ai-dev argumentini qabul qiladi. Ish maydonida **AI sozl
 4. **Ulanishni tekshirish** tugmasini bosing. Sinov qaydida oldindan ko‘rish, bekor qilish va limitlarni tekshiring.
 5. Hammasi o‘tgach, haqiqiy provayderni tanlang va **AI’ni yoqish** katagini belgilang. Har so‘rovdan oldin **Nima yuboriladi?** oynasini ko‘rib chiqing.
 
-Bu nusxada haqiqiy adapterlar ulanmagan. Kalitni saqlashning o‘zi tashqi so‘rov yubormaydi.
+`Local model` provayderi loopback manzilidagi `llama.cpp` bilan ishlaydi. `http://127.0.0.1:8080/v1` manzilini va `llama-server`dagi model nomini kiriting. [Umumiy xotira va mahalliy modelni sozlash](SHARED_MEMORY.md).

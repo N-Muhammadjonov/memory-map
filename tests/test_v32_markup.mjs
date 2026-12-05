@@ -66,7 +66,7 @@ test("pointer coordinates and hit tests remain tied to the page", () => {
 });
 
 test("draw, type, erase, undo, and reopen a file view without changing the original", async () => {
-  globalThis.document = {createElement: tag => new Element(tag)};
+  globalThis.document = {createElement: tag => new Element(tag), createElementNS: (_ns, tag) => new Element(tag)};
   globalThis.ResizeObserver = class {observe() {} disconnect() {}};
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};
@@ -115,7 +115,7 @@ test("draw, type, erase, undo, and reopen a file view without changing the origi
 });
 
 test("Office page navigation saves marks against the page or sheet that owns them", async () => {
-  globalThis.document = {createElement: tag => new Element(tag)};
+  globalThis.document = {createElement: tag => new Element(tag), createElementNS: (_ns, tag) => new Element(tag)};
   globalThis.ResizeObserver = class {observe() {} disconnect() {}};
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};

@@ -78,8 +78,10 @@ async function main() {
       assert.equal(await boundaries.first().textContent(), "Before 🧭");
       assert.equal(await boundaries.last().textContent(), "After " + "x".repeat(200));
     }
+    await page.locator("#note-more > summary").click();
     await page.locator("#toggle-source").click();
     assert.ok((await page.locator("#body").inputValue()).includes("](" + imageBase + ")"));
+    await page.locator("#note-more > summary").click();
     await page.locator("#toggle-source").click();
     await page.screenshot({path: path.join(results, "image-390-dpr2.png")});
     log.cases.push("Image boundaries, navigation, source and reopen");

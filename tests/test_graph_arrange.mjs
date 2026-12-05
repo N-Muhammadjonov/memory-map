@@ -7,6 +7,20 @@ globalThis.matchMedia = () => ({matches: false});
 globalThis.ResizeObserver = class { observe() {} };
 globalThis.requestAnimationFrame = () => 1;
 
+test("3D label placement wraps the complete title and keeps it above the selected node", () => {
+  const point = {id: "apply", title: "Applying for international universities and financial aid", x: 190, y: 135, radius: 13, degree: 1};
+  const second = {id: "other", title: "Another visible node", x: 390, y: 145, radius: 9, degree: 1};
+  const text = [];
+  const graph = {width: 560, height: 295, mode: "3d", projected: [point, second], showLabels: true, selected: point.id,
+    context: {measureText: value => ({width: value.length * 8}), fillRect() {}, fillText: value => text.push(value)}};
+  NoteGraph.prototype.drawLabels.call(graph, null, {bg: "#071014", labelPrimary: "#ffffff"});
+  const label = graph.labelHits.find(hit => hit.point === point);
+  assert.ok(label.bottom < point.y - point.radius);
+  assert.equal(text.slice(0, -1).join(" "), point.title);
+  assert.equal(text.at(-1), second.title);
+  assert.ok(!text.join(" ").includes("…"));
+});
+
 function makeGraph(width = 820, height = 530) {
   const moves = [];
   const canvas = {
@@ -24,6 +38,23 @@ function screen(graph, point) {
   const [x, y] = graph.project(point);
   return [graph.width / 2 + graph.pan[0] + x * graph.scale, graph.height / 2 + graph.pan[1] + y * graph.scale];
 }
+
+test("a repeated node click opens the note even if the focused point has already moved", () => {
+  const {graph} = makeGraph();
+  graph.setData([{id: "note", title: "Note"}], [], null);
+  const inspected = [], opened = [];
+  graph.onInspect = id => { inspected.push(id); graph.focusedNode = id; };
+  graph.onOpen = id => opened.push(id);
+  graph.hit = () => graph.points[0];
+  const down = {button: 0, pointerId: 1, clientX: 200, clientY: 150};
+  graph.pointerDown(down);
+  graph.pointerUp(down, true);
+  graph.hit = () => null;
+  graph.pointerDown(down);
+  graph.pointerUp(down, true);
+  assert.deepEqual(inspected, ["note"]);
+  assert.deepEqual(opened, ["note"]);
+});
 
 test("Fit keeps even a single distant pinned node inside visible graph controls in all modes", () => {
   for (const [width, height] of [[320, 480], [830, 255], [1440, 900]]) {

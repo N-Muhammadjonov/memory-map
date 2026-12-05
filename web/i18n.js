@@ -35,7 +35,7 @@ const DICT = {
     "remove": "Move to Trash", "restore": "Restore", "purge-note": "Delete",
     "select-note": "Select a note.", "drop-hint": "Drop files or images here",
     "map-import": "Choose folder", "examples": "Add sample notes",
-    "graph-search-ph": "Find node…", "focus": "Link depth", "labels": "Labels",
+    "graph-search-ph": "Find a note or file", "focus": "Isolate", "labels": "Labels",
     "living-toggle": "Motion", "path-btn": "Path", "manual-graph": "Manual",
     "relayout": "Auto arrange", "fit": "Fit", "all-topics": "All topics",
     "m-onboarding": "Profession workspaces…", "m-bibtex": "Import BibTeX citation…",
@@ -88,7 +88,7 @@ const DICT = {
     "remove": "Savatga tashlash", "restore": "Tiklash", "purge-note": "O‘chirish",
     "select-note": "Qayd tanlang.", "drop-hint": "Rasm yoki faylni shu yerga tashlang",
     "map-import": "Papka tanlash", "examples": "Namuna qaydlar",
-    "graph-search-ph": "Tugun qidirish…", "focus": "Bog‘lanish chuqurligi", "labels": "Yorliqlar",
+    "graph-search-ph": "Qayd yoki fayl qidirish", "focus": "Aloqalarni ajratish", "labels": "Yorliqlar",
     "living-toggle": "Harakat", "path-btn": "Yo‘l", "manual-graph": "Qo‘lda",
     "relayout": "Avto-tartib", "fit": "Moslash", "all-topics": "Barcha mavzular",
     "m-onboarding": "Soha ish maydonlari…", "m-bibtex": "BibTeX iqtibos importi…",
@@ -383,27 +383,27 @@ Object.assign(DICT.uz, {
 });
 
 Object.assign(DICT.en, {
-  "spell-check": "Spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
+  "spell-check": "English spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
 });
 
 Object.assign(DICT.uz, {
-  "spell-check": "Imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
+  "spell-check": "Inglizcha imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
 });
 
 Object.assign(DICT.ru, {
-  "spell-check": "Правописание", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
+  "spell-check": "Английская орфография", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
 });
 
 Object.assign(DICT.tr, {
-  "spell-check": "Yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
+  "spell-check": "İngilizce yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
 });
 
 Object.assign(DICT.es, {
-  "spell-check": "Ortografía", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
+  "spell-check": "Ortografía inglesa", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
 });
 
 Object.assign(DICT.ar, {
-  "spell-check": "التدقيق الإملائي", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
+  "spell-check": "التدقيق الإملائي للإنجليزية", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
 });
 
 DICT.ru["fb-note"] = "Сообщение и выбранный снимок экрана отправляются вместе с версией приложения и платформой.";
@@ -684,7 +684,7 @@ Object.assign(DICT.ru, {
 });
 
 const ID_MAP = {
-  "tab-map": "tab-map", "tab-db": "tab-db",
+  "tab-map": "tab-map",
   "share-note": "share-note", "study-note": "study-note", "note-history": "note-history",
   "draw-note": "draw-note", "voice-note": "voice-note", "trash": "trash", "lock": "lock",
   "empty-trash": "empty-trash", "list-heading": "list-heading",

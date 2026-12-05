@@ -1,3 +1,4 @@
+import {materialRoot, materialStyle, textColor} from "./material-format.js";
 import {saveBlob} from "./native-downloads.js";
 import {t} from "./i18n.js";
 import {applyInlineStyle, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, selectionFontSize} from "./inline-format.js";
@@ -297,7 +298,8 @@ export function inlineMdToHtml(md) {
 }
 
 const MIND_MAP_LINK = /^\[Mind map\]\(attachment:([0-9a-f]{32}) "Mind map"\)\s*$/;
-const CONTINUATION_BLOCK = ".n-code-box, .n-mermaid, .n-math, .n-table-wrap, details.n-toggle, hr, .n-mind-slot:not([hidden])";
+const ATTACHMENT_BLOCK = /^\[([^\]\n]+)\]\(attachment:([0-9a-f]{32})\)\s*$/;
+const CONTINUATION_BLOCK = ".n-code-box, .n-mermaid, .n-math, .n-table-wrap, details.n-toggle, hr, .n-file-slot, .n-mind-slot:not([hidden])";
 const SYMBOL_SHORTCUTS = {
   "<=>": "⇔", "<->": "↔", "==>": "⇒", "<==": "⇐",
   "=>": "⇒", "->": "→", "<-": "←",
@@ -522,6 +524,13 @@ export function markdownToDocHtml(markdown) {
       continue;
     }
 
+    const attachment = line.match(ATTACHMENT_BLOCK);
+    if (attachment) {
+      html.push(`<div class="n-file-slot" contenteditable="false" data-file-id="${attachment[2]}" data-file-name="${escapeHtml(attachment[1])}"></div>`);
+      i++;
+      continue;
+    }
+
     const mindMap = line.match(MIND_MAP_LINK);
     if (mindMap) {
       html.push(`<div class="n-mind-slot" contenteditable="false" data-map-id="${mindMap[1]}" hidden></div>`);
@@ -536,6 +545,7 @@ export function markdownToDocHtml(markdown) {
       i < lines.length &&
       lines[i].trim() !== "" &&
       !MIND_MAP_LINK.test(lines[i]) &&
+      !ATTACHMENT_BLOCK.test(lines[i]) &&
       !/^!\[[^\]]*\]\(attachment:[0-9a-f]{32}\)\s*$/.test(lines[i]) &&
       !/^(?:`{3,}|~{3,}|\$\$| {0,3}#{1,6}\s|>|---+|\*\*\*+|___+|<details|\s*[-+*]\s+|\s*\d+[.)]\s+)/i.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
@@ -603,6 +613,8 @@ export function docDomToMarkdown(root) {
       blocks.push(`$$\n${child.dataset.math || ""}\n$$`);
     } else if (child.classList.contains("n-mind-slot")) {
       blocks.push(`[Mind map](attachment:${child.dataset.mapId} "Mind map")`);
+    } else if (child.classList.contains("n-file-slot")) {
+      blocks.push(`[${child.dataset.fileName}](attachment:${child.dataset.fileId})`);
     } else if (child.classList.contains("n-img-slot")) {
       blocks.push(`![${child.dataset.imgAlt ?? "Image"}](${child.dataset.imgSrc || ""})`);
     } else if (tag === "details") {
@@ -1147,19 +1159,26 @@ export class NotionEditor {
       this.updateBubble();
     });
     const fontPick = document.getElementById("font-size-select");
-    let fontRange = null, fontCaret = null;
+    const ribbon = document.querySelector(".note-format-ribbon");
+    let fontRange = null, fontTarget = null;
+    const formattingRoot = selection => {
+      if (!selection?.rangeCount) return null;
+      const material = materialRoot(selection.anchorNode);
+      const root = material || this.doc;
+      if (material?.contentEditable !== "true" && root !== this.doc) return null;
+      if (root === this.doc && (this.readOnly || materialRoot(selection.focusNode))) return null;
+      return root.contains(selection.anchorNode) && root.contains(selection.focusNode) ? root : null;
+    };
     const captureFontRange = () => {
       const selection = window.getSelection();
-      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
-      const inDoc = Boolean(focused && selection?.rangeCount && this.doc.contains(selection.getRangeAt(0).startContainer) &&
-        this.doc.contains(selection.getRangeAt(0).endContainer));
-      fontRange = inDoc && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
-      fontCaret = inDoc && selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+      fontTarget = formattingRoot(selection);
+      fontRange = fontTarget ? selection.getRangeAt(0).cloneRange() : null;
     };
     const syncFontSize = () => {
       if (!fontPick || document.activeElement === fontPick) return;
-      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
-      const size = this.readOnly || !focused ? null : selectionFontSize(this.doc, window.getSelection());
+      const selection = window.getSelection();
+      const root = formattingRoot(selection);
+      const size = root?.contains(document.activeElement) ? selectionFontSize(root, selection) : null;
       fontPick.querySelector('[data-current-size]')?.remove();
       if (size && size !== "mixed" && !FONT_SIZE_POINTS.includes(Number(size))) {
         const option = new Option(`${size} pt`, size);
@@ -1170,47 +1189,91 @@ export class NotionEditor {
       fontPick.value = size || "";
     };
     this.syncFontSize = syncFontSize;
-    this.resetFontRange = () => { fontRange = null; fontCaret = null; };
+    this.resetFontRange = () => { fontRange = null; fontTarget = null; };
     document.addEventListener("selectionchange", () => {
-      if (document.activeElement === this.doc) captureFontRange();
+      if (document.activeElement !== fontPick && !ribbon?.contains(document.activeElement)) captureFontRange();
       syncFontSize();
     });
     document.addEventListener("focusin", event => {
-      if (event.target !== fontPick && !this.doc.contains(event.target)) { fontRange = null; fontCaret = null; }
+      if (event.target !== fontPick && !ribbon?.contains(event.target) && !this.doc.contains(event.target) && !materialRoot(event.target)) this.resetFontRange();
       syncFontSize();
     });
+    ribbon?.addEventListener("pointerdown", event => {
+      if (event.target.closest("summary") && !ribbon.contains(document.activeElement)) captureFontRange();
+    });
     fontPick?.addEventListener("pointerdown", () => { if (document.activeElement !== fontPick) captureFontRange(); });
-    fontPick?.addEventListener("blur", () => { fontRange = null; fontCaret = null; syncFontSize(); });
-    for (const control of document.querySelectorAll('[data-note-format]')) {
-      control.addEventListener('pointerdown', event => event.preventDefault());
-      control.addEventListener('click', () => {
-        if (this.readOnly || !this.doc.contains(window.getSelection()?.anchorNode) || !this.doc.contains(window.getSelection()?.focusNode)) return;
-        document.execCommand(control.dataset.noteFormat);
+    fontPick?.addEventListener("blur", () => { this.resetFontRange(); syncFontSize(); });
+    const finishFormat = root => {
+      if (root === this.doc) {
         this.emit();
         this.updateBubble();
+      }
+    };
+    for (const control of document.querySelectorAll('[data-note-format]')) {
+      control.addEventListener("pointerdown", event => event.preventDefault());
+      control.addEventListener("click", () => {
+        const selection = window.getSelection();
+        if (ribbon?.contains(document.activeElement) && fontRange && fontTarget?.isConnected &&
+            fontTarget.contains(fontRange.startContainer) && fontTarget.contains(fontRange.endContainer)) {
+          const range = fontRange.cloneRange();
+          fontTarget.focus({preventScroll: true});
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+        const root = formattingRoot(selection);
+        if (!root) return;
+        const command = control.dataset.noteFormat;
+        if (command === "highlight") applyInlineStyle(root, selection, "highlight", control.dataset.value || "yellow");
+        else if (command === "color" && root !== this.doc) {
+          const color = textColor(control.dataset.value);
+          if (color && !selection.isCollapsed) document.execCommand("foreColor", false, color);
+        } else if (["copyStyle", "pasteStyle", "headingStyle", "bodyStyle"].includes(command) && root !== this.doc) {
+          const message = document.getElementById("material-style-status");
+          if (command === "copyStyle") {
+            const preset = materialStyle(selection);
+            if (preset) {
+              localStorage.setItem("memory-map-material-style", JSON.stringify(preset));
+              message.textContent = "Style saved";
+            }
+            return;
+          }
+          const preset = command === "pasteStyle" ? JSON.parse(localStorage.getItem("memory-map-material-style") || "null") :
+            {color: "#202828", size: command === "headingStyle" ? 22 : 12, bold: command === "headingStyle"};
+          if (!preset || selection.isCollapsed) {
+            message.textContent = preset ? "Select text to format" : "Save a style first";
+            return;
+          }
+          if (textColor(preset.color)) document.execCommand("foreColor", false, preset.color);
+          if (root.dataset.attachmentEditor === "word" && typeof preset.font === "string" && /^[\p{L}\p{N}_ .-]{1,80}$/u.test(preset.font)) {
+            document.execCommand("fontName", false, preset.font);
+          }
+          for (const [style, name] of Object.entries({bold: "bold", italic: "italic", underline: "underline", strike: "strikeThrough"})) {
+            if (typeof preset[style] === "boolean" && document.queryCommandState(name) !== preset[style]) document.execCommand(name);
+          }
+          if (Number.isFinite(preset.size)) applyInlineStyle(root, selection, "size", preset.size);
+          if (preset.highlight && materialStyle(selection)?.highlight !== preset.highlight) applyInlineStyle(root, selection, "highlight", preset.highlight);
+          message.textContent = "Style applied";
+        } else document.execCommand(command);
+        finishFormat(root);
       });
     }
     fontPick?.addEventListener("change", () => {
-      if (this.readOnly || !fontPick.value) return;
+      if (!fontPick.value) return;
       const value = fontPick.value === "default" ? null : fontPick.value;
-      if (value === null || FONT_SIZE_POINTS.includes(Number(value))) {
-        if (document.activeElement === this.doc) captureFontRange();
-        if (fontRange && this.doc.contains(fontRange.startContainer) && this.doc.contains(fontRange.endContainer) && !fontRange.collapsed) {
-          this.bubbleRange = fontRange;
-          this.restoreBubbleSelection();
-          if (applyInlineStyle(this.doc, window.getSelection(), "size", value)) this.emit();
-        } else if (fontCaret && this.doc.contains(fontCaret.startContainer)) {
-          // No selection: the chosen size applies to the text typed next.
-          const caret = fontCaret.cloneRange();
-          this.doc.focus({preventScroll: true});
-          const selection = window.getSelection();
-          selection.removeAllRanges();selection.addRange(caret);
-          if (startSizeAtCaret(this.doc, selection, value)) this.emit();
-        }
+      if (value !== null && !FONT_SIZE_POINTS.includes(Number(value))) return;
+      if (document.activeElement !== fontPick) captureFontRange();
+      const root = fontTarget, range = fontRange;
+      if (root?.isConnected && range && root.contains(range.startContainer) && root.contains(range.endContainer)) {
+        root.focus({preventScroll: true});
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const changed = range.collapsed ? startSizeAtCaret(root, selection, value) :
+          applyInlineStyle(root, selection, "size", value);
+        if (changed) finishFormat(root);
       }
-      fontRange = null;fontCaret = null;
+      this.resetFontRange();
       syncFontSize();
-      this.updateBubble();
     });
     const blockPick = this.bubble.querySelector(".bubble-block-pick");
     blockPick?.addEventListener("change", () => {
@@ -1606,6 +1669,36 @@ export class NotionEditor {
 
   getValue() {
     return docDomToMarkdown(this.doc);
+  }
+
+  insertAttachment(markdown, point, afterBlock) {
+    if (this.readOnly) return null;
+    const holder = this.doc.ownerDocument.createElement("div");
+    holder.innerHTML = markdownToDocHtml(markdown);
+    const insert = holder.firstElementChild;
+    if (afterBlock?.parentNode === this.doc) {
+      afterBlock.after(insert);
+    } else {
+      const block = point && this.doc.contains(point.startContainer) && closestBlock(point.startContainer, this.doc);
+      if (block?.tagName === "P") {
+        const tail = point.cloneRange();
+        tail.setEnd(block, block.childNodes.length);
+        if (tail.toString().trim()) {
+          const continuation = this.doc.ownerDocument.createElement("p");
+          continuation.append(tail.extractContents());
+          block.after(continuation);
+        }
+        if (block.textContent.trim()) block.after(insert);
+        else block.replaceWith(insert);
+      } else if (block) {
+        block.after(insert);
+      } else {
+        this.doc.append(insert);
+      }
+    }
+    this.hydrateImages();
+    this.emit();
+    return insert;
   }
 
   emit() {

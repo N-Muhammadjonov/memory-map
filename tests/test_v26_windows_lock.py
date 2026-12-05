@@ -44,7 +44,9 @@ class WindowsLockTests(unittest.TestCase):
         import app
         with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": r"C:\Users\x\AppData\Roaming"}):
             self.assertEqual(app.default_vault().name, "Xotira.xotira")
-            self.assertEqual(app.default_vault().parent.name, "Xotira")
+            self.assertEqual(app.default_vault().parent.name, "Memory Map Vaults")
+            self.assertEqual(app.default_vault().parent.parent.name, "Documents")
+            self.assertEqual(app.legacy_vault().parent.name, "Xotira")
 
 
 if __name__ == "__main__":

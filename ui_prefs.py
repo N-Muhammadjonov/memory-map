@@ -16,7 +16,7 @@ from typing import Any
 
 ALLOWED_KEYS = frozenset({
     "xotira-theme", "xotira-lang", "xotira-a11y", "memorymap-spell-en", "xotira-word-goal",
-    "xotira-graph-pill", "xotira-home-dismissed", "xotira-fsrs-v1", "memorymap-note-wide",
+    "xotira-graph-pill", "xotira-home-dismissed", "xotira-fsrs-v1", "memorymap-note-wide", "memorymap-spell-language",
 })
 MAX_VALUE = 200_000
 MAX_TOTAL = 400_000

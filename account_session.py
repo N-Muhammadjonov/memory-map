@@ -21,8 +21,9 @@ def session_slot(auth_url: str, vault_path: Path) -> str:
 class DesktopSessionStore:
     name = "Google session"
 
-    def __init__(self, auth_url: str, vault_path: Path):
+    def __init__(self, auth_url: str, vault_path: Path, previous_path: Path | None = None):
         self.service = "Memory Map · " + session_slot(auth_url, vault_path)
+        self.previous_service = "Memory Map · " + session_slot(auth_url, previous_path) if previous_path else None
 
     @staticmethod
     def _backend():
@@ -41,12 +42,17 @@ class DesktopSessionStore:
         return Keyring()
 
     def read(self) -> str | None:
-        return self._backend().get_password(self.service, self.name)
+        backend = self._backend()
+        value = backend.get_password(self.service, self.name)
+        if value is None and self.previous_service:
+            value = backend.get_password(self.previous_service, self.name)
+        return value
 
     def write(self, value: str) -> None:
         self._backend().set_password(self.service, self.name, value)
 
     def clear(self) -> None:
         backend = self._backend()
-        if backend.get_password(self.service, self.name) is not None:
-            backend.delete_password(self.service, self.name)
+        for service in {self.service, self.previous_service} - {None}:
+            if backend.get_password(service, self.name) is not None:
+                backend.delete_password(service, self.name)
