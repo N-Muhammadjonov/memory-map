@@ -110,6 +110,7 @@ def check_editor(page, url):
     expect(root).to_have_text("Edited in the full map")
 
     # Maps created before v34 have an attachment but no placement link in the note.
+    page.click("#note-more > summary")
     page.click("#toggle-source")
     page.fill("#body", "Legacy text before map")
     expect(page.locator("#saved")).to_have_text("Saved")

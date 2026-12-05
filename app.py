@@ -1293,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
             if attachment_id and not post:
                 name, content = vault.attachment(note_id, attachment_id)
                 if query.get("view") == ["document"]:
-                    self.write_json(preview_office(name, content))
+                    self.write_json(preview_office(name, content, detailed=query.get("layout") == ["page"]))
                 else:
                     self.download(io.BytesIO(content), len(content), name)
                 return

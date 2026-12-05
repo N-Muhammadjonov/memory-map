@@ -122,7 +122,7 @@ def image_blocks(archive: ZipFile, container: ElementTree.Element, targets: dict
     return output
 
 
-def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]) -> list[dict]:
+def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int], detailed: bool) -> list[dict]:
     targets = images_for(archive, "word/document.xml", "word/media/")
     container = root.find("{*}body")
     if container is None:
@@ -130,37 +130,66 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
     blocks = []
     text = []
     size = 0
+    ids = {paragraph: index for index, paragraph in enumerate(root.iterfind(".//{*}p"))} if detailed else {}
+
+    def content(paragraph, value):
+        properties = paragraph.find("./{*}pPr/{*}pStyle")
+        style = "" if properties is None else next(iter(properties.attrib.values()), "")
+        heading = re.fullmatch(r"heading([1-6])", style.replace(" ", ""), re.I)
+        block = {"text": value, "level": int(heading[1]) if heading else 0}
+        if detailed:
+            block["wordId"] = ids[paragraph]
+            run = paragraph.find("./{*}r/{*}rPr")
+            if run is not None:
+                block["bold"] = run.find("{*}b") is not None
+                block["italic"] = run.find("{*}i") is not None
+                font_size = run.find("{*}sz")
+                value = "" if font_size is None else next(iter(font_size.attrib.values()), "")
+                if len(value) <= 3 and value.isascii() and value.isdecimal():
+                    block["size"] = min(48, max(8, int(value) / 2))
+        return block
+
     for item in container:
         tag = local_name(item.tag)
         if tag == "p":
             paragraph = paragraph_text(item)[:MAX_TEXT - size]
-            style_node = item.find("./{*}pPr/{*}pStyle")
-            style = "" if style_node is None else next(iter(style_node.attrib.values()), "")
-            heading = re.fullmatch(r"heading([1-6])", style.replace(" ", ""), re.I)
-            blocks.append({"text": paragraph, "level": int(heading[1]) if heading else 0})
+            blocks.append(content(item, paragraph))
             if targets:
                 blocks.extend(image_blocks(archive, item, targets, budget))
             text.append(paragraph)
             size += len(paragraph) + 1
         elif tag == "tbl":
             rows = []
+            table = []
             for row in item.findall("{*}tr")[:MAX_ROWS]:
                 cells = []
+                cell_blocks = []
                 for cell in row.findall("{*}tc")[:MAX_COLUMNS]:
                     value = paragraphs(cell)[:min(1000, MAX_TEXT - size)]
                     cells.append(value)
+                    if detailed:
+                        remaining = min(1000, MAX_TEXT - size)
+                        parts = []
+                        for paragraph in cell.findall("{*}p")[:30]:
+                            if remaining <= 0:
+                                break
+                            line = paragraph_text(paragraph)[:remaining]
+                            parts.append(content(paragraph, line))
+                            remaining -= len(line) + 1
+                        cell_blocks.append(parts)
                     size += len(value) + 1
                     if size >= MAX_TEXT:
                         break
                 rows.append(cells)
+                table.append(cell_blocks)
                 text.append(" | ".join(cells))
                 if size >= MAX_TEXT:
                     break
-            blocks.append({"rows": rows})
+            blocks.append({"rows": rows, **({"cells": table} if detailed else {})})
         if size >= MAX_TEXT or len(blocks) >= 2500:
             break
     result = {"text": "\n".join(text)}
-    if any("rows" in block or "image" in block or block.get("level") for block in blocks):
+    if detailed or any("rows" in block or "image" in block or block.get("level") for block in blocks):
         result["blocks"] = blocks
     return [result]
 
@@ -243,7 +272,7 @@ def workbook(archive: ZipFile) -> list[dict]:
     return sections
 
 
-def preview_office(name: str, data: bytes) -> dict:
+def preview_office(name: str, data: bytes, *, detailed: bool = False) -> dict:
     suffix = Path(name).suffix.lower()
     kind = OFFICE_FORMATS.get(suffix)
     if kind is None:
@@ -252,7 +281,7 @@ def preview_office(name: str, data: bytes) -> dict:
         with ZipFile(io.BytesIO(data)) as archive:
             image_budget = [MAX_PREVIEW_IMAGE_BYTES]
             if kind == "word":
-                sections = word_sections(archive, xml_member(archive, "word/document.xml"), image_budget)
+                sections = word_sections(archive, xml_member(archive, "word/document.xml"), image_budget, detailed)
             elif kind == "odf":
                 sections = odf_content(xml_member(archive, "content.xml"), suffix)
             elif kind == "slides":

@@ -143,12 +143,11 @@
     <!-- Clean Main Stage -->
     <section class="stage" aria-label="Workspace">
       <header class="stage-bar">
-        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-pressed="true">◧</button>
-        <button type="button" id="nav-back" class="icon-btn" title="Back" disabled>←</button>
-        <button type="button" id="nav-forward" class="icon-btn" title="Forward" disabled>→</button>
+        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-label="Sidebar" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
+        <button type="button" id="nav-back" class="icon-btn" title="Back" aria-label="Back" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 6-6 6 6 6m-6-6h13"/></svg></button>
+        <button type="button" id="nav-forward" class="icon-btn" title="Forward" aria-label="Forward" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6 6 6-6 6m6-6H4"/></svg></button>
         <nav class="stage-tabs" aria-label="Open tabs">
           <button id="tab-map" type="button" aria-pressed="true">Graph</button>
-          <button id="tab-db" type="button" aria-pressed="false">Databases</button>
           <div class="note-tabs" id="note-tabs"></div>
           <div class="note-tab file-tab" id="file-tab" hidden>
             <button id="tab-file" type="button" aria-pressed="false">File</button>
@@ -157,22 +156,17 @@
         </nav>
         <div class="stage-right">
           <button type="button" id="focus-timer" class="ghost-btn timer-btn" title="Open Focus Timer">⏱ 25:00</button>
-          <button type="button" id="toggle-split" class="icon-btn" title="Split view: 3D graph and note" aria-label="Split view" aria-pressed="false">◫</button>
-          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false">⛶</button>
+          <button type="button" id="toggle-split" class="icon-btn" title="Split view: 3D graph and note" aria-label="Split view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg></button>
+          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4"/></svg></button>
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
           <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling and fix clear typos after Space on this device">
-            <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
+            <span data-i18n="spell-check">English spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
-          <select id="spell-language" class="compact" aria-label="Spelling language" title="Spelling language for note text">
-            <option value="auto">Auto (English / Uzbek)</option>
-            <option value="en">English spelling</option>
-            <option value="uz">Uzbek text</option>
-          </select>
           </div></details>
           <button type="button" id="cycle-theme" class="ghost-btn" title="Theme: Dark / Slate / Paper">Theme</button>
-          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false">◨</button>
+          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg></button>
           <button type="button" id="emergency-lock" class="ghost-btn danger" title="Emergency lock (⌘⇧L)">Lock now</button>
           <details class="menu" id="file-menu">
             <summary class="icon-btn" title="More actions" aria-label="More actions">···</summary>
@@ -256,7 +250,8 @@
                 <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
                 <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
                 <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
-                <button type="button" id="living-toggle" aria-pressed="false" title="Animate the graph">Motion</button>
+                <button type="button" id="living-toggle" aria-pressed="false" title="Automatically rotate the 3D map">Auto-rotate</button>
+                <button type="button" id="graph-flow" aria-pressed="false" title="Show points of light moving along links">Link flow</button>
                 <button type="button" id="path-btn" title="Find a path between notes">Path</button>
                 <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
                 <button type="button" id="relayout" title="Reset positions and camera">Auto arrange</button>
@@ -272,6 +267,12 @@
             </div>
             <h3 id="graph-item-title"></h3>
             <p id="graph-item-preview" class="graph-item-preview" hidden></p>
+            <fieldset id="graph-note-colors" class="graph-note-colors" hidden>
+              <legend>Note color</legend>
+              <div id="graph-note-swatches" class="graph-note-swatches"></div>
+              <label class="graph-custom-color">Custom <input id="graph-note-color" type="color" aria-label="Custom note color"></label>
+              <button type="button" id="graph-color-reset" class="ghost-btn">Use group color</button>
+            </fieldset>
             <div class="graph-item-actions">
               <button type="button" class="primary" id="graph-item-open">Open note</button>
               <button type="button" id="focus" aria-pressed="false">Isolate</button>
@@ -361,7 +362,7 @@
             <button class="ghost-btn" id="draw-note" type="button" title="Add a drawing">Drawing</button>
             <button class="ghost-btn" id="toggle-source" type="button" aria-pressed="false" title="Markdown source view">MD</button>
             <details class="menu note-more" id="note-more" hidden>
-              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">··· More</summary>
+              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">More <span aria-hidden="true">⌄</span></summary>
               <div class="dropdown" id="note-more-actions"></div>
             </details>
           </div>

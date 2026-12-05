@@ -151,6 +151,7 @@ export class FileViewer {
     await session?.board?.flush();
     await session?.markup?.flush();
     await session?.edit?.pending;
+    await session?.edit?.commit?.();
   }
 
   moveMindMapTo(target) {
@@ -193,7 +194,8 @@ export class FileViewer {
     }
     try {
       if (OFFICE.has(suffix)) {
-        const data = await this.request(path + "?view=document", {signal: session.abort.signal});
+        const view = suffix === "docx" ? "?view=document&layout=page" : "?view=document";
+        const data = await this.request(path + view, {signal: session.abort.signal});
         if (this.active === session) await this.showOffice(session, data.sections);
         return;
       }
@@ -295,6 +297,9 @@ export class FileViewer {
       if (this.active === session && error.name !== "AbortError") {
         this.message(`${error.message || "Could not open the file."} You can download it above.`, true);
       }
+    } finally {
+      session.ready = true;
+      session.edit?.updateControls?.();
     }
   }
 
@@ -307,38 +312,66 @@ export class FileViewer {
     try {
       const info = await this.request(url, {signal});
       if (this.active !== session) return;
-      const input = el("input");
-      input.type = "file";
-      input.hidden = true;
       const suffix = extension(session.file.name);
-      if (suffix) input.accept = "." + suffix;
+      const edit = session.edit = {...info};
+      const filePicker = el("input");
+      filePicker.type = "file";
+      filePicker.hidden = true;
+      if (suffix) filePicker.accept = "." + suffix;
+      const editPage = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
+      const savePage = el("button", "Save changes");
+      const cancelPage = el("button", "Cancel");
+      const alternatives = el("details");
+      alternatives.className = "document-file-actions";
+      const more = el("summary", "File actions");
+      const actions = el("div");
       const upload = el("button", "Upload edited version");
       const open = el("button", "Edit in desktop app");
       const save = el("button", "Save edits to vault");
-      const inApp = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
-      const controls = [inApp, upload, open, save];
-      inApp.hidden = !(suffix === "docx" || suffix === "pdf" || TEXT.has(suffix));
+      alternatives.append(more, actions);
+      actions.append(open, save, upload);
+      const controls = [editPage, savePage, cancelPage, open, save, upload];
+      const supportsEditing = suffix === "docx" || suffix === "pdf" || TEXT.has(suffix);
       for (const control of controls) control.type = "button";
+      savePage.className = "primary";
       open.hidden = !info.native;
       save.hidden = !info.workingCopy;
-      session.edit = {...info};
-      const execute = async action => {
-        if (this.active !== session || session.edit.pending) return;
-        for (const control of controls) control.disabled = true;
-        message.classList.remove("error");
-        const job = Promise.resolve().then(action);
-        session.edit.pending = job;
-        try { await job; }
-        catch (error) {
-          if (this.active !== session) return;
-          message.textContent = error.message;
-          message.classList.add("error");
-        } finally {
-          session.edit.pending = null;
-          for (const control of controls) control.disabled = false;
-        }
+
+      const updateControls = () => {
+        editPage.hidden = !supportsEditing || Boolean(edit.draft);
+        editPage.disabled = !session.ready || Boolean(edit.pending);
+        savePage.hidden = cancelPage.hidden = !edit.draft;
+        alternatives.hidden = Boolean(edit.draft);
       };
-      const saved = async result => {
+      edit.updateControls = updateControls;
+      const execute = action => {
+        if (this.active !== session) return;
+        if (edit.pending) return edit.pending;
+        for (const control of controls) control.disabled = true;
+        message.textContent = "";
+        message.classList.remove("error");
+        const job = Promise.resolve().then(action).catch(error => {
+          if (this.active === session) {
+            message.textContent = error.message;
+            message.classList.add("error");
+          }
+          throw error;
+        }).finally(() => {
+          edit.pending = null;
+          for (const control of controls) control.disabled = false;
+          updateControls();
+        });
+        edit.pending = job;
+        return job;
+      };
+      const click = (control, action) => control.addEventListener("click", () => {
+        void execute(action)?.catch(() => {});
+      });
+      const replace = file => {
+        const params = new URLSearchParams({view: "edit", name: file.name, checksum: edit.checksum});
+        return this.request(session.path + "?" + params, {file, signal});
+      };
+      const reload = async result => {
         if (this.active !== session) return;
         if (!result.changed) { message.textContent = "No changes to save."; return; }
         this.mindMapOptions.onAttachmentEdit?.(session.file);
@@ -346,73 +379,60 @@ export class FileViewer {
         this.active.returnNoteId = session.returnNoteId;
         await refresh;
       };
-      const replace = file => {
-        const params = new URLSearchParams({view: "edit", name: file.name, checksum: session.edit.checksum});
-        return this.request(session.path + "?" + params, {file, signal});
-      };
-      inApp.addEventListener("click", () => void execute(async () => {
+      click(editPage, async () => {
         await session.markup?.flush();
-        const wordPath = session.path + "?view=docx-edit";
-        if (suffix === "docx") {
-          const {paragraphs} = await this.request(wordPath, {signal});
-          if (this.active !== session) return;
-          if (!paragraphs.length) throw new Error("Use a desktop editor for this document’s layout.");
-          this.openEditDialog(session, paragraphs.map(item => ({...item, label: "Paragraph " + (item.id + 1)})),
-            changes => this.request(wordPath, {body: {checksum: session.edit.checksum, paragraphs: changes}, signal}), saved);
-        } else if (suffix === "pdf") {
-          if (!session.document) throw new Error("Open the PDF before editing its fields.");
-          const fields = await session.document.getFieldObjects();
-          if (this.active !== session) return;
-          const entries = Object.entries(fields || {}).flatMap(([label, items]) => items
-            .filter(field => field.type === "text" && field.editable && !field.password)
-            .map(field => ({id: field.id, label, text: String(field.value ?? ""),
-              multiline: field.multiline, maxLength: field.charLimit || 12_000})));
-          if (!entries.length) throw new Error("This PDF has no editable text fields. Use the desktop editor or the markup tools.");
-          this.openEditDialog(session, entries, async changes => {
-            const storage = session.document.annotationStorage;
-            for (const {id, text} of changes) storage.setValue(id, {value: text});
-            try {
-              const bytes = await session.document.saveDocument();
-              return await replace(new File([bytes], session.file.name));
-            } catch (error) {
-              for (const {id} of changes) storage.remove(id);
-              throw error;
-            }
-          }, saved);
-        } else {
-          const response = await this.request(session.path, {blob: true, signal});
-          const blob = await response.blob();
-          if (this.active !== session) return;
-          if (blob.size > TEXT_LIMIT) throw new Error("Use a desktop editor for text files larger than 512 KiB.");
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          const text = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
-          const bom = byteHeader(bytes, [239, 187, 191]) ? "\uFEFF" : "";
-          const windowsLines = /\r\n/.test(text) && !/(^|[^\r])\n/.test(text);
-          this.openEditDialog(session, [{id: 0, label: "File text", text: text.replace(/\r\n/g, "\n"), multiline: true}],
-            changes => replace(new File([bom, windowsLines ? changes[0].text.replaceAll("\n", "\r\n") : changes[0].text], session.file.name)), saved);
-        }
-      }));
-      open.addEventListener("click", () => void execute(async () => {
+        session.markup?.setMode(null);
+        if (suffix === "docx") await this.editWordPage(session);
+        else if (suffix === "pdf") await this.editPdfPage(session, replace);
+        else await this.editTextPage(session, replace);
+        if (edit.draft && session.markup) session.markup.open.hidden = true;
+      });
+      if (suffix === "docx") this.container.addEventListener("click", event => {
+        const paragraph = event.target.closest("[data-word-id]");
+        if (!paragraph || !session.ready || edit.draft || session.markup?.mode || !getSelection()?.isCollapsed) return;
+        const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+        const offset = range?.startContainer === paragraph.firstChild ? range.startOffset : null;
+        void execute(async () => {
+          await this.editWordPage(session, paragraph, offset);
+          if (edit.draft && session.markup) session.markup.open.hidden = true;
+        })?.catch(() => {});
+      }, {signal});
+      const finish = async commit => {
+        const draft = edit.draft;
+        if (!draft) return;
+        const result = commit ? await draft.save() : null;
+        edit.draft = null;
+        if (session.markup) session.markup.open.hidden = false;
+        if (result?.checksum) edit.checksum = result.checksum;
+        await draft.finish(Boolean(commit));
+        if (this.active !== session) return;
+        if (result?.changed) this.mindMapOptions.onAttachmentEdit?.(session.file);
+        message.textContent = result?.changed ? "Saved" : "";
+      };
+      edit.commit = () => edit.draft ? execute(() => finish(true)) : edit.pending;
+      click(savePage, () => finish(true));
+      click(cancelPage, () => finish(false));
+      click(open, async () => {
         await this.request(url, {body: {action: "open"}, signal});
         if (this.active !== session) return;
         save.hidden = false;
         message.textContent = "Save the working copy in your desktop editor, then save it to the vault here.";
-      }));
-      save.addEventListener("click", () => void execute(async () => {
-        await session.markup?.flush();
-        await saved(await this.request(url, {body: {action: "save"}, signal}));
-      }));
-      upload.addEventListener("click", () => input.click());
-      input.addEventListener("change", () => {
-        const [file] = input.files;
-        input.value = "";
-        if (!file) return;
-        void execute(async () => {
-          await session.markup?.flush();
-          await saved(await replace(file));
-        });
       });
-      this.editHost.replaceChildren(inApp, open, save, upload, input, message);
+      click(save, async () => {
+        await session.markup?.flush();
+        await reload(await this.request(url, {body: {action: "save"}, signal}));
+      });
+      upload.addEventListener("click", () => filePicker.click());
+      filePicker.addEventListener("change", () => {
+        const [file] = filePicker.files;
+        filePicker.value = "";
+        if (file) void execute(async () => {
+          await session.markup?.flush();
+          await reload(await replace(file));
+        })?.catch(() => {});
+      });
+      updateControls();
+      this.editHost.replaceChildren(editPage, savePage, cancelPage, alternatives, filePicker, message);
     } catch (error) {
       if (this.active === session) {
         message.textContent = error.message;
@@ -422,59 +442,166 @@ export class FileViewer {
     }
   }
 
-  openEditDialog(session, fields, saveChanges, onSaved) {
-    const dialog = el("dialog");
-    dialog.className = "document-edit-dialog";
-    dialog.setAttribute("aria-label", "Edit " + session.file.name);
-    const form = el("form");
-    const lines = el("div");
-    lines.className = "document-edit-fields";
-    const error = el("p");
-    error.className = "error";
-    error.setAttribute("role", "alert");
-    const submit = el("button", "Save changes"), cancel = el("button", "Cancel");
-    submit.type = "submit";
-    cancel.type = "button";
-    cancel.addEventListener("click", () => dialog.close());
-    const entries = fields.map(field => {
-      const label = el("label", field.label);
+  async editWordPage(session, target, offset) {
+    const url = session.path + "?view=docx-edit";
+    const {signal} = session.abort;
+    const {paragraphs} = await this.request(url, {signal});
+    if (this.active !== session) return;
+    const values = new Map(paragraphs.map(item => [item.id, item.text]));
+    const entries = [...this.container.querySelectorAll("[data-word-id]")]
+      .filter(node => values.get(Number(node.dataset.wordId)) === node.textContent);
+    if (!entries.length) throw new Error("This document’s layout needs a desktop editor.");
+    const documentPage = entries[0].closest(".word-page");
+    documentPage.classList.add("is-editing");
+    for (const node of entries) {
+      node.contentEditable = "plaintext-only";
+      node.spellcheck = false;
+      node.setAttribute("autocorrect", "off");
+      node.setAttribute("role", "textbox");
+      node.setAttribute("aria-label", "Paragraph " + (Number(node.dataset.wordId) + 1));
+    }
+    const paragraph = entries.includes(target) ? target : entries[0];
+    paragraph.focus({preventScroll: true});
+    if (offset !== null && offset !== undefined && paragraph.firstChild?.nodeType === Node.TEXT_NODE) {
+      getSelection()?.collapse(paragraph.firstChild, Math.min(offset, paragraph.firstChild.length));
+    }
+    const keepParagraph = event => {
+      if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") event.preventDefault();
+    };
+    const pastePlainText = event => {
+      if (!event.target.closest("[data-word-id]") || !event.clipboardData) return;
+      const text = event.clipboardData.getData("text/plain");
+      if (!/[\r\n\t]/.test(text)) return;
+      event.preventDefault();
+      document.execCommand("insertText", false, text.replace(/[\r\n\t]+/g, " "));
+    };
+    documentPage.addEventListener("beforeinput", keepParagraph);
+    documentPage.addEventListener("paste", pastePlainText);
+    session.edit.draft = {
+      save: () => {
+        const changes = entries.map(node => ({id: Number(node.dataset.wordId), text: node.textContent}))
+          .filter(item => values.get(item.id) !== item.text);
+        return changes.length ? this.request(url, {body: {checksum: session.edit.checksum, paragraphs: changes}, signal}) : null;
+      },
+      finish: commit => {
+        documentPage.classList.remove("is-editing");
+        documentPage.removeEventListener("beforeinput", keepParagraph);
+        documentPage.removeEventListener("paste", pastePlainText);
+        for (const node of entries) {
+          node.removeAttribute("contenteditable");
+          node.removeAttribute("role");
+          node.removeAttribute("aria-label");
+          if (!commit) node.textContent = values.get(Number(node.dataset.wordId));
+        }
+      },
+    };
+  }
+
+  async editTextPage(session, replace) {
+    const {signal} = session.abort;
+    const blob = await (await this.request(session.path, {blob: true, signal})).blob();
+    if (this.active !== session) return;
+    if (blob.size > TEXT_LIMIT) throw new Error("Use a desktop editor for files larger than 512 KiB.");
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const source = new TextDecoder("utf-8", {fatal: true}).decode(bytes);
+    const bom = byteHeader(bytes, [239, 187, 191]) ? "\uFEFF" : "";
+    const documentPage = this.container.querySelector(".markup-document");
+    if (!documentPage) throw new Error("Open the text file before editing it.");
+    const content = [...documentPage.childNodes];
+    const input = el("textarea");
+    input.className = "document-source-editor";
+    input.setAttribute("aria-label", "File text");
+    input.value = source;
+    input.spellcheck = false;
+    input.setAttribute("autocorrect", "off");
+    const original = input.value;
+    documentPage.replaceChildren(input);
+    if (session.pager) session.pager.hidden = true;
+    input.focus({preventScroll: true});
+    session.edit.draft = {
+      save: () => {
+        if (input.value === original) return null;
+        const useCrlf = /\r\n/.test(source) && !/(^|[^\r])\n/.test(source);
+        const text = useCrlf ? input.value.replaceAll("\n", "\r\n") : input.value;
+        return replace(new File([bom, text], session.file.name));
+      },
+      finish: async commit => {
+        if (commit && input.value !== original) {
+          const refresh = this.open(session.noteId, session.file, session.canEdit);
+          this.active.returnNoteId = session.returnNoteId;
+          await refresh;
+        } else {
+          documentPage.replaceChildren(...content);
+          if (session.pager) session.pager.hidden = false;
+        }
+      },
+    };
+  }
+
+  async editPdfPage(session, replace) {
+    if (!session.document || !session.pdfPage) throw new Error("Open the PDF before editing its fields.");
+    const fields = await session.document.getFieldObjects();
+    if (this.active !== session) return;
+    const storage = session.document.annotationStorage;
+    const entries = new Map(Object.entries(fields || {}).flatMap(([label, items]) => items
+      .filter(field => field.type === "text" && field.editable && !field.password)
+      .map(field => {
+        const value = String(storage.getRawValue(field.id)?.value ?? field.value ?? "");
+        return [field.id, {label, original: value, value, multiline: field.multiline, maxLength: field.charLimit || 12_000}];
+      })));
+    if (!entries.size) throw new Error("This PDF has no editable form fields. Use the markup tools to add text on the page.");
+    const render = () => this.renderPdfFields(session, entries);
+    session.edit.draft = {
+      pdfRender: render,
+      save: async () => {
+        const changed = [...entries].filter(([, field]) => field.original !== field.value);
+        if (!changed.length) return null;
+        const previous = changed.map(([id]) => [id, storage.getRawValue(id)]);
+        for (const [id, field] of changed) storage.setValue(id, {value: field.value});
+        try { return await replace(new File([await session.document.saveDocument()], session.file.name)); }
+        catch (error) {
+          for (const [id, value] of previous) {
+            if (value) storage.setValue(id, value);
+            else storage.remove(id);
+          }
+          throw error;
+        }
+      },
+      finish: async commit => {
+        session.pdfPage?.stage.querySelector(".pdf-form-fields")?.remove();
+        if (commit && this.active === session && [...entries.values()].some(field => field.value !== field.original)) {
+          await this.renderPdfPage(session, session.pdfModes.ENABLE_STORAGE);
+        }
+      },
+    };
+    await render();
+  }
+
+  async renderPdfFields(session, entries) {
+    const {page, viewport, stage} = session.pdfPage;
+    const annotations = await page.getAnnotations({intent: "display"});
+    if (this.active !== session || stage !== session.pdfPage?.stage || !session.edit?.draft) return;
+    stage.querySelector(".pdf-form-fields")?.remove();
+    const layer = el("div");
+    layer.className = "pdf-form-fields";
+    for (const item of annotations) {
+      const field = entries.get(item.id);
+      if (!field || !item.rect) continue;
+      const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(item.rect);
       const input = el(field.multiline ? "textarea" : "input");
+      input.setAttribute("aria-label", field.label);
       input.spellcheck = false;
       input.setAttribute("autocorrect", "off");
-      if (field.multiline) input.rows = fields.length === 1 ? 10 : 3;
-      if (field.maxLength || !field.multiline) input.maxLength = field.maxLength || 12_000;
-      input.value = field.text;
-      label.append(input);
-      lines.append(label);
-      return {field, input};
-    });
-    form.append(el("h2", session.file.name), lines, error, cancel, submit);
-    dialog.append(form);
-    this.editHost.append(dialog);
-    dialog.addEventListener("close", () => dialog.remove(), {once: true});
-    dialog.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
-    form.addEventListener("submit", async event => {
-      event.preventDefault();
-      if (this.active !== session || submit.disabled) return;
-      const changes = entries.filter(({field, input}) => field.text !== input.value)
-        .map(({field, input}) => ({id: field.id, text: input.value}));
-      if (!changes.length) { dialog.close(); return; }
-      cancel.disabled = submit.disabled = true;
-      error.textContent = "";
-      const job = saveChanges(changes);
-      session.edit.pending = job;
-      try {
-        const result = await job;
-        dialog.close();
-        await onSaved(result);
-      } catch (failure) {
-        if (this.active === session) error.textContent = failure.message;
-      } finally {
-        session.edit.pending = null;
-        cancel.disabled = submit.disabled = false;
-      }
-    });
-    dialog.showModal();
+      input.maxLength = field.maxLength;
+      input.value = field.value;
+      input.style.left = 100 * Math.min(x1, x2) / viewport.width + "%";
+      input.style.top = 100 * Math.min(y1, y2) / viewport.height + "%";
+      input.style.width = 100 * Math.abs(x2 - x1) / viewport.width + "%";
+      input.style.height = 100 * Math.abs(y2 - y1) / viewport.height + "%";
+      input.addEventListener("input", () => { field.value = input.value; });
+      layer.append(input);
+    }
+    stage.append(layer);
   }
 
   fileSize(bytes) {
@@ -506,6 +633,7 @@ export class FileViewer {
     const label = el("span");
     const pager = el("div");
     pager.className = "viewer-pager";
+    session.pager = pager;
     previous.type = next.type = "button";
     previous.setAttribute("aria-label", "Previous page");
     next.setAttribute("aria-label", "Next page");
@@ -551,16 +679,31 @@ export class FileViewer {
     await change(1);
   }
 
-  previewTable(rows) {
+  previewTable(rows, wordRows) {
     const table = el("table");
     const body = el("tbody");
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
       const line = el("tr");
-      line.append(...row.map(value => el("td", value)));
+      line.append(...row.map((value, column) => {
+        const cell = el("td");
+        const paragraphs = wordRows?.[index]?.[column];
+        if (paragraphs?.length) cell.append(...paragraphs.map(block => this.officeParagraph(block)));
+        else cell.textContent = value;
+        return cell;
+      }));
       body.append(line);
     }
     table.append(body);
     return table;
+  }
+
+  officeParagraph(block) {
+    const paragraph = el(block.level ? "h" + Math.min(block.level, 6) : "p", block.text || "");
+    if (Number.isInteger(block.wordId)) paragraph.dataset.wordId = block.wordId;
+    if (block.bold) paragraph.style.fontWeight = "700";
+    if (block.italic) paragraph.style.fontStyle = "italic";
+    if (block.size) paragraph.style.fontSize = Math.min(48, Math.max(8, block.size)) + "pt";
+    return paragraph;
   }
 
   async showOffice(session, sections) {
@@ -576,6 +719,7 @@ export class FileViewer {
       const section = pages[page - 1];
       const article = el("article");
       article.className = "markup-document";
+      if (extension(session.file.name) === "docx") article.classList.add("word-page");
       const tables = [section.rows, ...(section.blocks || []).map(block => block.rows)].filter(Boolean);
       const columns = Math.max(0, ...tables.flatMap(rows => rows.map(row => row.length)));
       if (columns > 6) article.style.inlineSize = Math.min(3400, columns * 110) + "px";
@@ -583,17 +727,15 @@ export class FileViewer {
       const images = [];
       if (section.blocks) {
         for (const block of section.blocks) {
-          if (block.rows) article.append(this.previewTable(block.rows));
+          if (block.rows) article.append(this.previewTable(block.rows, block.cells));
           else if (block.image) {
             const figure = el("img");
             figure.alt = "Image from the document";
             figure.src = block.image;
             article.append(figure);
             images.push(this.decodeImage(figure).catch(() => figure.remove()));
-          } else if (block.level) {
-            article.append(el("h" + Math.min(block.level, 6), block.text));
           } else {
-            article.append(el("p", block.text || " "));
+            article.append(this.officeParagraph(block));
           }
         }
       } else if (section.rows) {
@@ -639,7 +781,8 @@ export class FileViewer {
     session.document = await session.pdfTask.promise;
     if (this.active !== session) return;
     this.tools.replaceChildren();
-    await this.pager(session, session.document.numPages, () => this.renderPdfPage(session, pdf.AnnotationMode.ENABLE));
+    session.pdfModes = pdf.AnnotationMode;
+    await this.pager(session, session.document.numPages, () => this.renderPdfPage(session, pdf.AnnotationMode.ENABLE_STORAGE));
   }
 
   async renderPdfPage(session, annotationMode) {
@@ -660,6 +803,9 @@ export class FileViewer {
     await session.render.promise;
     if (this.active === session && sequence === session.pageSequence) {
       await this.annotate(session, session.pageNumber, canvas, "markup-visual");
+      if (this.active !== session || sequence !== session.pageSequence) return;
+      session.pdfPage = {page, viewport, stage: session.markup.stage};
+      await session.edit?.draft?.pdfRender?.();
     }
   }
 }
