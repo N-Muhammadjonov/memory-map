@@ -145,6 +145,14 @@ jobs:
           path: out/*
           if-no-files-found: error
           retention-days: 1
+      - name: Upload the verified macOS installer for review
+        if: inputs.upload_artifacts && runner.os == 'macOS' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ matrix.name }}.dmg
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
 
   android:
     runs-on: ubuntu-latest

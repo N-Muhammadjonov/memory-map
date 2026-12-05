@@ -5,6 +5,7 @@ import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType} from "./viewer.js";
+import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js";
 import {folderPacket, folderTree, droppedFolders} from "./folder.js";
 import {LocalSpelling} from "./spelling.js";
@@ -66,7 +67,7 @@ const state = {
   upload: null, positions: {}, positionRevision: 0, positionWrites: new Map(), imageUrls: new Map(),
   metadata: null, drawingBusy: false, reminders: {}, reminderSequence: 0,
   fieldWrites: Promise.resolve(), session: 0,
-  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, split: false, zen: false,
+  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, zen: false,
   history: [], histIdx: -1,
   theme: (() => { try { return localStorage.getItem("xotira-theme") || "dark"; } catch { return "dark"; } })(),
   folders: new Set(), fileFolders: new Set(),
@@ -91,7 +92,7 @@ function syncGraphChrome() {
   const controls = $("graph-controls").getBoundingClientRect();
   const inspector = $("graph-inspector").getBoundingClientRect();
   const overlaysCanvas = inspector.height && inspector.left < canvas.right - 1;
-  graph.setViewportInsets(24, Math.max(
+  graph.setViewportInsets($("graph-tools").querySelector(".graph-view-controls").offsetHeight + 19, Math.max(
     controls.height ? canvas.bottom - controls.top + 12 : 40,
     overlaysCanvas ? canvas.bottom - inspector.top + 10 : 0,
   ));
@@ -170,8 +171,9 @@ const dbView = new DatabaseView(
 );
 
 function syncEditorHistoryButtons() {
-  if ($("note-undo")) $("note-undo").disabled = !notionEditor.canUndo();
-  if ($("note-redo")) $("note-redo").disabled = !notionEditor.canRedo();
+  const documentEditing = materialRoot(document.activeElement);
+  if ($("note-undo")) $("note-undo").disabled = documentEditing ? !document.queryCommandEnabled("undo") : !notionEditor.canUndo();
+  if ($("note-redo")) $("note-redo").disabled = documentEditing ? !document.queryCommandEnabled("redo") : !notionEditor.canRedo();
 }
 
 const SPELL_KEY = "memorymap-spell-en";
@@ -192,8 +194,19 @@ const notionEditor = new NotionEditor($("notion-editor"), $("slash-popover"), $(
   getMindMaps: () => [...inlineMindViews].filter(([, entry]) => entry.noteId === state.note?.id)
     .map(([id, entry]) => [id, entry.card]),
 });
-$("note-undo")?.addEventListener("click", () => notionEditor.undo());
-$("note-redo")?.addEventListener("click", () => notionEditor.redo());
+for (const command of ["undo", "redo"]) {
+  const control = $(`note-${command}`);
+  control?.addEventListener("pointerdown", event => event.preventDefault());
+  control?.addEventListener("click", () => {
+    if (materialRoot(document.activeElement)) document.execCommand(command);
+    else notionEditor[command]();
+    syncEditorHistoryButtons();
+  });
+}
+document.addEventListener("selectionchange", syncEditorHistoryButtons);
+document.addEventListener("input", event => {
+  if (materialRoot(event.target)) syncEditorHistoryButtons();
+}, true);
 
 const cmdPalette = new CommandPalette($("cmd-dialog"), () => buildCommandItems());
 const studyMode = new StudyMode($("study-dialog"));
@@ -308,7 +321,6 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("manual-graph").setAttribute("aria-pressed", "false");
   graph.clear();
   $("graph-list").replaceChildren();
-  $("graph-search").value = "";
   $("search-results-status").textContent = "";
   $("graph-group").replaceChildren(new Option("All groups", ""));
   $("graph-group-chips").replaceChildren();
@@ -318,7 +330,6 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("graph-related").replaceChildren();
   delete $("graph-related").dataset.links;
   $("graph-inspector").hidden = true;
-  closeGraphSearch();
   $("search-results").replaceChildren();
   $("vault-query").value = "";
   $("history-diff").replaceChildren();
@@ -846,7 +857,7 @@ function inspectGraphItem(id, fromSearch = false) {
 }
 $("graph-inspector-close").addEventListener("click", () => {
   inspectGraphItem(null);
-  ($("graph").hidden ? $("graph-search") : $("graph")).focus({preventScroll: true});
+  ($("graph").hidden ? $("graph-mode") : $("graph")).focus({preventScroll: true});
 });
 $("graph-item-open").addEventListener("click", () => {
   if (state.graphFocusId) void run(() => openGraphItem(state.graphFocusId));
@@ -1376,21 +1387,18 @@ function setView(view) {
     $("workspace").classList.add("sidebar-closed");
     $("toggle-sidebar").setAttribute("aria-pressed", "false");
   }
-  const splitActive = state.split && (view === "map" || view === "note") && Boolean(state.note);
-  document.querySelector(".stage")?.classList.toggle("is-split", splitActive);
-  $("toggle-split")?.setAttribute("aria-pressed", String(state.split));
   $("home-panel").hidden = view !== "home";
   $("nav-home").setAttribute("aria-pressed", String(view === "home"));
-  $("map-panel").hidden = !splitActive && view !== "map";
+  $("map-panel").hidden = view !== "map";
   $("db-panel").hidden = view !== "db";
   $("mind-library").hidden = view !== "mind";
-  $("reading-panel").hidden = !splitActive && view !== "note";
+  $("reading-panel").hidden = view !== "note";
   $("viewer-panel").hidden = view !== "file";
-  $("tab-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
-  $("nav-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
+  $("tab-map").setAttribute("aria-pressed", String(view === "map"));
+  $("nav-map").setAttribute("aria-pressed", String(view === "map"));
   $("nav-mind").setAttribute("aria-pressed", String(view === "mind"));
   syncPlanningNav();
-  if (view === "map" || splitActive) { graph.resize(); graph.startLoop(); }
+  if (view === "map") { graph.resize(); graph.startLoop(); }
   if (view === "home") renderHomeView();
   if (view === "db") dbView.render();
   if (view === "mind") renderMindMaps();
@@ -2866,15 +2874,6 @@ $("cycle-theme")?.addEventListener("click", () => {
   applyTheme(THEMES[(idx + 1) % THEMES.length][0]);
 });
 
-$("toggle-split")?.addEventListener("click", () => {
-  state.split = !state.split;
-  if (state.split && !state.note && state.data.nodes.length) {
-    void run(() => openNote(state.data.nodes[0].id, false, "note"));
-  } else {
-    setView(state.view);
-  }
-});
-
 function toggleZen() {
   state.zen = !state.zen;
   $("workspace").classList.toggle("is-zen", state.zen);
@@ -3361,20 +3360,26 @@ function setGraphControlsOpen(open) {
   pill.classList.toggle("is-collapsed", !open);
   body.hidden = !open;
   toggle.setAttribute("aria-expanded", String(open));
-  try { localStorage.setItem("xotira-graph-pill", open ? "open" : "closed"); } catch {}
 }
 $("graph-controls-toggle")?.addEventListener("click", () => {
   const open = $("graph-controls-body")?.hidden === true;
   setGraphControlsOpen(open);
 });
-setGraphControlsOpen((() => { try { return localStorage.getItem("xotira-graph-pill") === "open"; } catch { return false; } })());
+document.addEventListener("pointerdown", event => {
+  if (!$("graph-controls").contains(event.target)) setGraphControlsOpen(false);
+  if (!$("graph-tools").contains(event.target)) $("graph-legend").open = false;
+}, true);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("graph-controls-body").hidden) {
+    setGraphControlsOpen(false);
+    $("graph-controls-toggle").focus();
+  }
+});
 $("relayout").addEventListener("click", () => {
   state.manualGraph = false;
   graph.manualPlacement = false;
   $("manual-graph").setAttribute("aria-pressed", "false");
   if (!state.focused) state.graphFocusId = null;
-  $("graph-search").value = "";
-  closeGraphSearch();
   $("path-result").textContent = "";
   renderGraph();
   graph.relayout();
@@ -3399,74 +3404,6 @@ $("labels").addEventListener("click", () => {
 $("focus").addEventListener("click", () => { state.focused = !state.focused; renderGraph(); graph.fit(); });
 $("depth").addEventListener("change", () => { renderGraph(); graph.fit(); });
 $("map-files").addEventListener("click", () => { state.showMapFiles = !state.showMapFiles; renderGraph(); });
-function closeGraphSearch() {
-  $("graph-search-results").hidden = true;
-  $("graph-search-results").replaceChildren();
-}
-
-function updateGraphSearch() {
-  const field = $("graph-search");
-  const query = formatTitle(field.value);
-  if (!query || state.trash) { closeGraphSearch(); return; }
-  const queryWords = query.split(/\s+/);
-  const matches = [];
-  for (const item of [...state.data.nodes, ...state.data.files]) {
-    const title = item.title || item.mapTitle || item.name;
-    const normalized = formatTitle(title);
-    const context = formatTitle([title, ...(item.tags || []), ...(item.aliases || []), item.path, item.noteTitle].filter(Boolean).join(" "));
-    const rank = normalized === query ? 0 : normalized.startsWith(query) ? 1 :
-      normalized.includes(query) ? 2 : queryWords.every(word => context.includes(word)) ? 3 : -1;
-    if (rank >= 0) matches.push({id: item.id, title, rank, detail: item.name ? fileLabel(item.name) : state.graphTopics.get(item.id)?.label});
-  }
-  matches.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));
-  const results = $("graph-search-results");
-  results.replaceChildren(...matches.slice(0, 8).map(match => {
-    const row = document.createElement("li");
-    const control = button(match.title, () => {
-      closeGraphSearch();
-      field.value = "";
-      inspectGraphItem(match.id, true);
-      const target = $("graph").hidden ? $("graph-item-open") : $("graph");
-      target.focus({preventScroll: true});
-    });
-    if (match.detail) {
-      const label = document.createElement("small");
-      label.textContent = match.detail;
-      control.append(label);
-    }
-    row.append(control);
-    return row;
-  }));
-  if (!matches.length) results.append(emptyItem("No matching notes or files"));
-  results.hidden = false;
-}
-$("graph-search").addEventListener("input", updateGraphSearch);
-$("graph-search").addEventListener("focus", updateGraphSearch);
-$("graph-search-wrap").addEventListener("focusout", event => {
-  if (!$("graph-search-wrap").contains(event.relatedTarget)) closeGraphSearch();
-});
-$("graph-search-wrap").addEventListener("keydown", event => {
-  const field = $("graph-search");
-  const results = $("graph-search-results");
-  const choices = [...results.querySelectorAll("button")];
-  if (event.key === "Escape") {
-    closeGraphSearch();
-    field.focus();
-    closeGraphSearch();
-    event.stopPropagation();
-    return;
-  }
-  if (results.hidden) return;
-  if (event.key === "Enter" && event.target === field && choices.length) {
-    event.preventDefault();
-    choices[0].click();
-  }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const next = choices.indexOf(event.target) + (event.key === "ArrowDown" ? 1 : -1);
-    (choices[next] || field).focus();
-  }
-});
 $("path-btn").addEventListener("click", () => openPathModal());
 $("path-cancel").addEventListener("click", () => $("path-dialog").close());
 $("path-clear").addEventListener("click", () => { graph.clearPath(); $("path-result").textContent = ""; });
@@ -3567,7 +3504,7 @@ $("folder-input").addEventListener("change", () => {
 const fileMenu = $("file-menu");
 const stageBar = fileMenu.closest(".stage-bar");
 const compactActions = $("compact-actions");
-const workspaceActions = ["focus-timer", "toggle-split", "toggle-zen", "language-menu"].map($);
+const workspaceActions = ["focus-timer", "toggle-zen", "language-menu"].map($);
 const workspaceSettings = ["cycle-theme", "open-a11y", "emergency-lock"].map($);
 compactActions.append(...workspaceSettings);
 compactActions.hidden = false;

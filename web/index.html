@@ -156,7 +156,6 @@
         </nav>
         <div class="stage-right">
           <button type="button" id="focus-timer" class="ghost-btn timer-btn" title="Open Focus Timer">⏱ 25:00</button>
-          <button type="button" id="toggle-split" class="icon-btn" title="Split view: 3D graph and note" aria-label="Split view" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/></svg></button>
           <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4"/></svg></button>
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
@@ -198,31 +197,28 @@
             <h2 id="graph-heading">Knowledge graph</h2>
             <span id="graph-count" aria-live="polite"></span>
           </div>
-          <div class="graph-search-wrap" id="graph-search-wrap">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-            <input id="graph-search" type="search" placeholder="Find a note or file" aria-label="Find a node" aria-controls="graph-search-results" autocomplete="off">
-            <ul class="graph-search-results" id="graph-search-results" aria-label="Search results" hidden></ul>
-          </div>
-          <div class="graph-view-controls">
-            <label class="sr-only" for="graph-grouping">Group graph by</label>
-            <select id="graph-grouping">
-              <option value="topic">By topic</option><option value="folder">By folder</option><option value="type">By note type</option>
-            </select>
-            <label class="sr-only" for="graph-mode">Graph view</label>
-            <select id="graph-mode">
-              <option value="3d">3D view</option><option value="2d">2D view</option>
-              <option value="layered">Layers</option><option value="list">List</option>
-            </select>
-          </div>
         </header>
-        <div class="graph-legend" id="graph-legend" aria-label="Graph groups" hidden>
-          <label class="sr-only" for="graph-group">Graph group</label>
-          <select id="graph-group"><option value="">All groups</option></select>
-          <div id="graph-group-chips" class="graph-group-chips"></div>
-        </div>
-
         <div class="graph-workspace">
           <div class="graph-plot" id="graph-plot">
+            <div class="graph-tools" id="graph-tools">
+              <div class="graph-view-controls">
+                <label class="sr-only" for="graph-grouping">Group graph by</label>
+                <select id="graph-grouping">
+                  <option value="topic">By topic</option><option value="folder">By folder</option><option value="type">By note type</option>
+                </select>
+                <label class="sr-only" for="graph-mode">Graph view</label>
+                <select id="graph-mode">
+                  <option value="3d">3D view</option><option value="2d">2D view</option>
+                  <option value="layered">Layers</option><option value="list">List</option>
+                </select>
+              </div>
+              <details class="graph-legend" id="graph-legend" aria-label="Graph groups" hidden>
+                <summary>Groups</summary>
+                <label class="sr-only" for="graph-group">Graph group</label>
+                <select id="graph-group"><option value="">All groups</option></select>
+                <div id="graph-group-chips" class="graph-group-chips"></div>
+              </details>
+            </div>
             <canvas id="graph" tabindex="0" aria-label="3D knowledge graph" aria-describedby="graph-help"></canvas>
             <section id="graph-list-panel" aria-label="Graph nodes" hidden>
               <ul id="graph-list" class="compact-list"></ul>
@@ -347,6 +343,7 @@
               <button type="button" class="compact" data-note-format="italic" title="Italic" aria-label="Italic"><i>I</i></button>
               <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
               <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+              <button type="button" class="compact note-highlight" data-note-format="highlight" title="Highlight" aria-label="Highlight"><mark>A</mark></button>
             </div>
             <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
             <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>

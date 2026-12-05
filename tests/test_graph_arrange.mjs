@@ -25,6 +25,23 @@ function screen(graph, point) {
   return [graph.width / 2 + graph.pan[0] + x * graph.scale, graph.height / 2 + graph.pan[1] + y * graph.scale];
 }
 
+test("a repeated node click opens the note even if the focused point has already moved", () => {
+  const {graph} = makeGraph();
+  graph.setData([{id: "note", title: "Note"}], [], null);
+  const inspected = [], opened = [];
+  graph.onInspect = id => { inspected.push(id); graph.focusedNode = id; };
+  graph.onOpen = id => opened.push(id);
+  graph.hit = () => graph.points[0];
+  const down = {button: 0, pointerId: 1, clientX: 200, clientY: 150};
+  graph.pointerDown(down);
+  graph.pointerUp(down, true);
+  graph.hit = () => null;
+  graph.pointerDown(down);
+  graph.pointerUp(down, true);
+  assert.deepEqual(inspected, ["note"]);
+  assert.deepEqual(opened, ["note"]);
+});
+
 test("Fit keeps even a single distant pinned node inside visible graph controls in all modes", () => {
   for (const [width, height] of [[320, 480], [830, 255], [1440, 900]]) {
     const {graph} = makeGraph(width, height);

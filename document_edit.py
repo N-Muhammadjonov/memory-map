@@ -9,13 +9,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.dom import Node, minidom
 from xml.parsers.expat import ExpatError
 from zipfile import BadZipFile, ZipFile
 
-from document_preview import xml_member
+from document_preview import WORD_HIGHLIGHTS, WORD_MARKS, word_runs, xml_member
 from vault import MAX_ATTACHMENT, Vault, VaultError
 
 
@@ -63,7 +64,7 @@ def word_text(data: bytes):
     return [{"id": index, "text": value[0]} for index, value in paragraphs.items()]
 
 
-def edit_word(data: bytes, changes):
+def edit_word(data: bytes, changes, *, rich=False):
     if not isinstance(changes, list) or not 0 < len(changes) <= 2000:
         raise VaultError("Choose the Word paragraphs to update.")
     output = io.BytesIO()
@@ -73,19 +74,20 @@ def edit_word(data: bytes, changes):
             if total_size > MAX_ATTACHMENT * 4 or len(original.namelist()) != len(set(original.namelist())):
                 raise VaultError("Open this large or unsupported Word package in a desktop editor.", 413)
             xml, paragraphs = word_paragraphs(original)
-            seen = set()
-            for change in changes:
-                if not isinstance(change, dict) or type(change.get("id")) is not int:
-                    raise VaultError("Invalid Word paragraph.")
-                index, text = change["id"], change.get("text")
-                if index not in paragraphs or index in seen or not isinstance(text, str) or len(text) > MAX_WORD_PARAGRAPH or any(
-                    ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF or ord(char) in {0xFFFE, 0xFFFF} for char in text
-                ):
-                    raise VaultError("Enter plain text for each Word paragraph.")
-                seen.add(index)
-                old, runs = paragraphs[index]
-                if text != old:
-                    replace_runs(xml, runs, old, text)
+            if rich:
+                update_word_runs(original, xml, changes)
+            else:
+                seen = set()
+                for change in changes:
+                    if not isinstance(change, dict) or type(change.get("id")) is not int:
+                        raise VaultError("Invalid Word paragraph.")
+                    index, text = change["id"], change.get("text")
+                    if index not in paragraphs or index in seen or not valid_word_text(text):
+                        raise VaultError("Enter plain text for each Word paragraph.")
+                    seen.add(index)
+                    old, runs = paragraphs[index]
+                    if text != old:
+                        replace_runs(xml, runs, old, text)
             with ZipFile(output, "w") as edited:
                 for member in original.infolist():
                     if member.filename == WORD_PART:
@@ -100,6 +102,132 @@ def edit_word(data: bytes, changes):
     except BadZipFile as error:
         raise VaultError("The DOCX file is damaged.", 422) from error
     return output.getvalue()
+
+
+def valid_word_text(value, whitespace=""):
+    return isinstance(value, str) and len(value) <= MAX_WORD_PARAGRAPH and not any(
+        (ord(char) < 32 and char not in whitespace) or 0xD800 <= ord(char) <= 0xDFFF or ord(char) in {0xFFFE, 0xFFFF}
+        for char in value
+    )
+
+
+def update_word_runs(archive, xml, changes):
+    source = xml_member(archive, WORD_PART)
+    originals = list(source.iterfind(".//{*}p"))
+    ns = xml.documentElement.namespaceURI
+    paragraphs = list(xml.getElementsByTagNameNS(ns, "p"))
+    seen = set()
+    total = 0
+    for change in changes:
+        index = change.get("id") if isinstance(change, dict) else None
+        if type(index) is not int or not 0 <= index < len(paragraphs) or index in seen:
+            raise VaultError("Invalid Word paragraph.")
+        seen.add(index)
+        paragraph = paragraphs[index]
+        old = word_runs(originals[index])
+        if old is None:
+            raise VaultError("This Word paragraph contains an object that needs a desktop editor.", 415)
+        previous = direct_children(paragraph, ns, "r")
+        after = change.get("after", [])
+        if not isinstance(after, list) or len(after) > 200:
+            raise VaultError("Too many new paragraphs.")
+        can_remove = paragraph.parentNode.localName in {"body", "tc"}
+        if change.get("remove") is True and can_remove:
+            if paragraph.parentNode.localName == "tc" and len(direct_children(paragraph.parentNode, ns, "p")) == 1:
+                raise VaultError("A Word table cell needs a paragraph.")
+            paragraph.parentNode.removeChild(paragraph)
+            continue
+        groups = [change.get("runs"), *after]
+        rewritten = [make_word_runs(xml, paragraph, previous, old, runs) for runs in groups]
+        total += sum(len(segment.get("text", "")) for runs in groups for segment in runs)
+        if total > 500000:
+            raise VaultError("The edited text exceeds the document edit limit.", 413)
+        for item in previous:
+            paragraph.removeChild(item)
+        for run in rewritten[0]:
+            paragraph.appendChild(run)
+        last = paragraph
+        for runs in rewritten[1:]:
+            sibling = xml.createElementNS(ns, word_name(paragraph, "p"))
+            properties = direct_children(paragraph, ns, "pPr")
+            if properties:
+                inherited = properties[0].cloneNode(True)
+                for section in direct_children(inherited, ns, "sectPr"):
+                    inherited.removeChild(section)
+                sibling.appendChild(inherited)
+            for run in runs:
+                sibling.appendChild(run)
+            paragraph.parentNode.insertBefore(sibling, last.nextSibling)
+            last = sibling
+
+
+def direct_children(node, namespace, local):
+    return [child for child in node.childNodes if child.namespaceURI == namespace and child.localName == local]
+
+
+def word_name(node, local):
+    return f"{node.prefix}:{local}" if node.prefix else local
+
+
+def make_word_runs(xml, paragraph, previous, old, segments):
+    if not isinstance(segments, list) or len(segments) > 2000:
+        raise VaultError("Invalid document formatting.")
+    ns = paragraph.namespaceURI
+    output = []
+    length = 0
+    for segment in segments:
+        if not isinstance(segment, dict) or not valid_word_text(segment.get("text"), "\n\t"):
+            raise VaultError("Invalid text in a Word paragraph.")
+        text = segment["text"]
+        length += len(text)
+        if length > MAX_WORD_PARAGRAPH:
+            raise VaultError("The edited Word paragraph is too large.", 413)
+        index = segment.get("source")
+        if index is not None and (type(index) is not int or not 0 <= index < len(previous)):
+            raise VaultError("Invalid formatting source.")
+        existing = old[index] if index is not None else {}
+        run = xml.createElementNS(ns, word_name(paragraph, "r"))
+        source_properties = direct_children(previous[index], ns, "rPr") if index is not None else []
+        properties = source_properties[0].cloneNode(True) if source_properties else xml.createElementNS(ns, word_name(paragraph, "rPr"))
+        for key, kind in {**WORD_MARKS, "size": "sz", "highlight": "highlight"}.items():
+            if key not in segment or segment[key] == existing.get(key):
+                continue
+            value = segment[key]
+            for node in direct_children(properties, ns, kind):
+                properties.removeChild(node)
+            if key == "size" and value is not None:
+                if type(value) not in {int, float} or not 6 <= value <= 96 or value * 2 != int(value * 2):
+                    raise VaultError("Invalid font size.")
+                value = str(int(value * 2))
+            elif key == "highlight":
+                if value is not None and (not isinstance(value, str) or value not in WORD_HIGHLIGHTS):
+                    raise VaultError("Invalid highlight color.")
+                value = WORD_HIGHLIGHTS.get(value, "none")
+            elif key in WORD_MARKS:
+                if not isinstance(value, bool):
+                    raise VaultError("Invalid Word text style.")
+                value = ("single" if value else "none") if key == "underline" else ("1" if value else "0")
+            if value is not None:
+                attribute = xml.createElementNS(ns, word_name(paragraph, kind))
+                name = word_name(paragraph, "val")
+                if ":" not in name:
+                    attribute.setAttribute("xmlns:w", ns)
+                    name = "w:val"
+                attribute.setAttributeNS(ns, name, value)
+                properties.appendChild(attribute)
+        if properties.childNodes:
+            run.appendChild(properties)
+        for piece in re.split("([\n\t])", text):
+            if piece in {"\n", "\t"}:
+                run.appendChild(xml.createElementNS(ns, word_name(paragraph, "br" if piece == "\n" else "tab")))
+            elif piece:
+                leaf = xml.createElementNS(ns, word_name(paragraph, "t"))
+                leaf.setAttributeNS(XML_NAMESPACE, "xml:space", "preserve")
+                leaf.appendChild(xml.createTextNode(piece))
+                run.appendChild(leaf)
+        if run.childNodes:
+            output.append(run)
+    return output
 
 
 def replace_runs(xml, runs, old, new):

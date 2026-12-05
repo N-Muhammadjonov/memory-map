@@ -328,11 +328,6 @@ export class NoteGraph {
     canvas.addEventListener("pointercancel", e => this.pointerUp(e, false));
     canvas.addEventListener("lostpointercapture", e => this.pointerUp(e, false));
     canvas.addEventListener("contextmenu", e => e.preventDefault());
-    canvas.addEventListener("dblclick", e => {
-      const hit = this.hit(e);
-      if (hit && this.onInspect) this.onOpen(hit.id);
-      else if (!hit) this.fit();
-    });
     canvas.addEventListener("pointerleave", () => this.pointAt(null));
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
@@ -855,14 +850,14 @@ export class NoteGraph {
     const centerY = height / 2;
     const mag = this.scale / Math.max(0.01, this.fitScale);
     const spatial = this.mode === "3d";
-    const growth = Math.min(spatial ? 5 : 1.6, Math.pow(mag, spatial ? .63 : .3));
+    const growth = Math.min(spatial ? 2.2 : 1.6, Math.pow(mag, spatial ? .42 : .3));
 
     const lookup = new Map();
     this.projected = this.points.map(point => {
       const [x, y, depth, perspective] = this.project(point);
-      const baseR = point.kind === "file" ? 4.6 : point.isHub
-        ? Math.min(19, 10.5 + Math.sqrt(point.degree) * 1.45)
-        : Math.min(12, 6.3 + Math.sqrt(point.degree) * 1.05);
+      const baseR = point.kind === "file" ? 3.8 : point.isHub
+        ? Math.min(15, 7.8 + Math.sqrt(point.degree) * 1.05)
+        : Math.min(9, 4.7 + Math.sqrt(point.degree) * .72);
       const radius = Math.max(2, baseR * (spatial ? perspective : .76) * growth);
       const proj = {
         ...point,
@@ -928,13 +923,13 @@ export class NoteGraph {
       const depthAlpha = Math.max(palette.nodeOpacity ?? 0.50, Math.min(1, 0.73 + (point.perspective - 0.76) * 0.52));
       ctx.globalAlpha = dimmed ? (this.focusedNode || this.pathNodes ? .28 : .53) : (isFocus || isNeighbor || onPath || isSelected ? 1 : depthAlpha);
 
-      const r = isFocus ? point.radius * 1.25 : point.radius;
+      const r = point.radius;
       ctx.fillStyle = point.drawColor;
       if (spatial) {
-        const light = ctx.createRadialGradient(point.x - r * .36, point.y - r * .44, 0, point.x, point.y, r);
-        light.addColorStop(0, shade(point.drawColor, .47));
+        const light = ctx.createLinearGradient(point.x, point.y - r, point.x + r * .28, point.y + r);
+        light.addColorStop(0, shade(point.drawColor, .13));
         light.addColorStop(.54, point.drawColor);
-        light.addColorStop(1, shade(point.drawColor, -.47));
+        light.addColorStop(1, shade(point.drawColor, -.23));
         ctx.fillStyle = light;
       }
       ctx.beginPath();
@@ -1120,11 +1115,21 @@ export class NoteGraph {
     }
     this.canvas.classList.toggle("is-dragging", false);
     const point = activate && !this.gesture?.moved ? this.hit(event) : null;
+    const previous = this.lastTap;
+    this.lastTap = null;
+    const now = performance.now();
     if (activate && this.gesture?.orbit && performance.now() - this.gesture.orbitTime < 95) {
       this.orbitMomentum = this.gesture.orbit;
     }
-    if (point && this.gesture && !this.gesture.moved && point.id === this.gesture.node?.id) {
-      if (this.onInspect) this.onInspect(point.id);
+    const repeat = activate && this.gesture && !this.gesture.moved && previous && this.focusedNode === previous.id &&
+      now - previous.time <= 600 && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 14;
+    if (repeat) {
+      this.onOpen(previous.id);
+    } else if (point && this.gesture && !this.gesture.moved && point.id === this.gesture.node?.id) {
+      if (this.onInspect && this.focusedNode !== point.id) {
+        this.lastTap = {id: point.id, x: event.clientX, y: event.clientY, time: now};
+        this.onInspect(point.id);
+      }
       else this.onOpen(point.id);
     } else if (activate && !point && this.gesture && !this.gesture.moved) {
       this.focusedNode = null;

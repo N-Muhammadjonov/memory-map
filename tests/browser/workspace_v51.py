@@ -32,11 +32,12 @@ def attach_in_note(page, name, content):
 
 
 def pdf_form():
+    stream = b'BT /Helv 12 Tf 34 352 Td (Original PDF line) Tj ET'
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>',
         b'<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [5 0 R] /Contents 4 0 R >>',
-        b'<< /Length 0 >>\nstream\n\nendstream',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /Helv 7 0 R >> >> /Annots [5 0 R] /Contents 4 0 R >>',
+        f'<< /Length {len(stream)} >>\nstream\n'.encode() + stream + b'\nendstream',
         b'<< /Type /Annot /Subtype /Widget /FT /Tx /T (Full name) /V (Original) /P 3 0 R /F 4 /Rect [30 300 320 325] >>',
         b'<< /Fields [5 0 R] /DA (/Helv 11 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>',
         b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
@@ -57,15 +58,43 @@ def check_editable_documents(page):
     docx = BytesIO()
     with ZipFile(docx, 'w') as package:
         package.writestr('word/document.xml', '''<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-            <w:body><w:p><w:r><w:t>Original Word paragraph</w:t></w:r></w:p></w:body></w:document>''')
+            <w:body><w:p><w:r><w:t>Original Word paragraph</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Next paragraph</w:t></w:r></w:p></w:body></w:document>''')
     word = attach_in_note(page, 'report.docx', docx.getvalue())
     word.locator('.note-file-toggle').click()
     word.locator('.word-page [data-word-id="0"]').click()
-    word.get_by_label('Paragraph 1').fill('Updated Word paragraph')
+    expect(word.get_by_label('Word document')).to_be_visible()
+    page.evaluate("""() => {
+      const block = document.querySelector('[data-attachment-editor=word] [data-word-id]');
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }""")
+    page.keyboard.insert_text('Updated Word paragraph')
+    page.evaluate("""() => {
+      const blocks = document.querySelectorAll('[data-attachment-editor=word] [data-word-id]');
+      const range = document.createRange();
+      range.setStart(blocks[0], 0);
+      range.setEnd(blocks[1], blocks[1].childNodes.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }""")
+    page.click('[data-note-format=bold]')
+    page.click('[data-note-format=italic]')
+    page.select_option('#font-size-select', '18')
+    page.click('[data-note-format=highlight]')
     expect(page.locator('dialog[open]')).to_have_count(0)
     word.get_by_role('button', name='Save changes', exact=True).click()
     expect(word.locator('.edit-status')).to_have_text('Saved')
     expect(word.locator('.word-page')).to_contain_text('Updated Word paragraph')
+    expect(word.locator('.word-page mark')).to_have_count(2)
+    with page.expect_download() as download:
+        word.get_by_role('button', name='Download report.docx').click()
+    with ZipFile(download.value.path()) as saved:
+        document = saved.read('word/document.xml')
+    for fragment in (b'w:b', b'w:i', b'w:sz w:val="36"', b'w:highlight', b'Next paragraph'):
+        assert fragment in document, document
     expect(page.locator('#viewer-panel')).to_be_hidden()
     pdf = attach_in_note(page, 'form.pdf', pdf_form())
     pdf.locator('.note-file-toggle').click()
@@ -76,6 +105,45 @@ def check_editable_documents(page):
     expect(pdf.locator('.edit-status')).to_have_text('Saved')
     pdf.locator('.note-file-toggle').click()
     pdf.locator('.note-file-toggle').click()
+    pdf.get_by_role('button', name='Edit form fields').click()
+    expect(pdf.get_by_label('Full name')).to_have_value('Updated value')
+    pdf.get_by_role('button', name='Cancel', exact=True).click()
+    pdf.get_by_role('button', name='Edit PDF text').click()
+    expect(pdf.get_by_label('PDF page text')).to_contain_text('Original PDF line')
+    page.evaluate("""() => {
+      const block = document.querySelector('[data-pdf-id]');
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }""")
+    page.keyboard.insert_text('Updated PDF line')
+    page.evaluate("""() => {
+      const range = document.createRange();
+      range.selectNodeContents(document.querySelector('[data-pdf-id]'));
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }""")
+    page.click('[data-note-format=bold]')
+    page.select_option('#font-size-select', '16')
+    page.click('[data-note-format=highlight]')
+    pdf.get_by_role('button', name='Save changes', exact=True).click()
+    expect(pdf.locator('.edit-status')).to_have_text('Saved')
+    with page.expect_download() as download:
+        pdf.get_by_role('button', name='Download form.pdf').click()
+    import pypdfium2 as pdfium
+    with pdfium.PdfDocument(download.value.path()) as saved:
+        pdf_page = saved[0]
+        text_page = pdf_page.get_textpage()
+        assert 'Updated PDF line' in text_page.get_text_range()
+        assert 'Original PDF line' not in text_page.get_text_range()
+        objects = pdf_page.get_objects(filter=[pdfium.raw.FPDF_PAGEOBJ_TEXT], textpage=text_page)
+        edited = next(obj for obj in objects if 'Updated PDF line' in obj.extract())
+        assert edited.get_font_size() == 16
+        assert edited.get_font().get_weight() >= 600
+        objects.close()
+        text_page.close()
+        pdf_page.close()
     pdf.get_by_role('button', name='Edit form fields').click()
     expect(pdf.get_by_label('Full name')).to_have_value('Updated value')
     pdf.get_by_role('button', name='Cancel', exact=True).click()
@@ -119,16 +187,22 @@ def check_graph_workspace(page):
     page.select_option('#graph-grouping', 'folder')
     for group in data:
         expect(page.locator('#graph-group option').filter(has_text=f'Example workspace / {group}')).to_have_count(1)
+    page.click('#graph-legend summary')
     legend = page.locator('#graph-group-chips')
     projects = legend.get_by_role('button', name='Example workspace / Projects 7')
     projects.click()
     expect(projects).to_have_attribute('aria-pressed', 'true')
     expect(page.locator('#graph-count')).to_contain_text('7 notes')
     projects.click()
-    page.fill('#graph-search', 'Memory Map roadmap')
-    expect(page.locator('#graph-search-results button').first).to_contain_text('Memory Map roadmap')
-    page.press('#graph-search', 'ArrowDown')
-    page.keyboard.press('Enter')
+    expect(page.locator('#graph-search')).to_have_count(0)
+    expect(page.locator('#toggle-split')).to_have_count(0)
+    page.click('#graph-controls-toggle')
+    expect(page.locator('#relayout')).to_be_visible()
+    page.click('#graph-heading')
+    expect(page.locator('#relayout')).to_be_hidden()
+    page.select_option('#graph-mode', 'list')
+    page.locator('#graph-list-panel').get_by_role('button', name=re.compile('Memory Map roadmap')).click()
+    page.select_option('#graph-mode', '3d')
     graph = page.locator('#graph')
     inspector = page.locator('#graph-inspector')
     expect(inspector).to_be_visible()

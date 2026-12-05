@@ -69,6 +69,8 @@ from academic_export import export_note_docx, export_note_epub, parse_bibtex_to_
 from snippet_runner import MAX_SOURCE, SnippetError, inspect_snippet, run_snippet, worker as snippet_worker
 from agent_api import brain_stats, build_context_pack, export_brain_json, find_unlinked_mentions, search_brain, semantic_search_brain
 from entity_fields import CHOICES
+from pdf_content import edit_pdf_content, pdf_editor_page
+from hashlib import sha256
 
 WEB = Path(__file__).with_name("web")
 STATIC = {
@@ -93,6 +95,7 @@ STATIC = {
     "/graph.js": ("graph.js", "text/javascript"),
     "/notion-editor.js": ("notion-editor.js", "text/javascript"),
     "/inline-format.js": ("inline-format.js", "text/javascript"),
+    "/material-format.js": ("material-format.js", "text/javascript"),
     "/spelling.js": ("spelling.js", "text/javascript"),
     "/editor.js": ("editor.js", "text/javascript"),
     "/database-view.js": ("database-view.js", "text/javascript"),
@@ -1241,6 +1244,23 @@ class Handler(BaseHTTPRequestHandler):
             note_id, attachment_id = target.groups()
             if attachment_id or route.endswith("/files"):
                 vault.require_note_unlocked(note_id)
+            if attachment_id and query.get("view") == ["pdf-content"]:
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details["name"]).suffix.lower() != ".pdf":
+                    raise VaultError("Choose a PDF to edit its page text.", 415)
+                selector = query.get("page", ["1"])
+                if len(selector) != 1 or not re.fullmatch(r"[0-9]{1,6}", selector[0]):
+                    raise VaultError("Invalid PDF page.")
+                number = int(selector[0])
+                digest = sha256(content).hexdigest()
+                if not post:
+                    self.write_json({**pdf_editor_page(content, number), "checksum": digest})
+                else:
+                    if body.get("checksum") != digest:
+                        raise VaultError("The PDF changed. Reopen it before saving.", 409)
+                    updated = edit_pdf_content(content, number, body.get("runs"))
+                    self.write_json(vault.replace_attachment(note_id, attachment_id, details["name"], digest, updated))
+                return
             if attachment_id and query.get("view") == ["docx-edit"]:
                 details, content = vault.editable_attachment(note_id, attachment_id)
                 if Path(details["name"]).suffix.lower() != ".docx":
@@ -1251,7 +1271,7 @@ class Handler(BaseHTTPRequestHandler):
                     checksum = body.get("checksum")
                     if not isinstance(checksum, str) or not re.fullmatch(r"[0-9a-f]{64}", checksum):
                         raise VaultError("Reopen the DOCX before saving changes.", 409)
-                    edited = edit_word(content, body.get("paragraphs"))
+                    edited = edit_word(content, body.get("paragraphs"), rich=body.get("rich") is True)
                     self.write_json(vault.replace_attachment(note_id, attachment_id, details["name"], checksum, edited))
                 return
             if attachment_id and query.get("view") == ["edit"]:

@@ -80,6 +80,39 @@ def paragraphs(root: ElementTree.Element) -> str:
     return "\n".join(paragraph_text(item) for item in root.iterfind(".//{*}p"))[:MAX_TEXT].strip()
 
 
+WORD_RUN_TEXT = frozenset(("t", "tab", "br", "cr"))
+WORD_MARKS = {"bold": "b", "italic": "i", "underline": "u", "strike": "strike"}
+WORD_HIGHLIGHTS = {"yellow": "yellow", "green": "green", "blue": "cyan", "pink": "magenta"}
+
+
+def word_runs(paragraph):
+    """Return editable runs only for paragraphs whose contents can be round-tripped."""
+    runs = paragraph.findall("{*}r")
+    if any(local_name(node.tag) not in {"pPr", "r"} for node in paragraph):
+        return None
+    result = []
+    for index, run in enumerate(runs):
+        if any(local_name(node.tag) not in WORD_RUN_TEXT | {"rPr"} for node in run):
+            return None
+        if any(node.attrib for node in run.findall("{*}br")):
+            return None
+        properties = run.find("{*}rPr")
+        attributes = {}
+        if properties is not None:
+            for key, tag in {**WORD_MARKS, "size": "sz", "highlight": "highlight"}.items():
+                child = properties.find(f"{{*}}{tag}")
+                if child is not None:
+                    value = next(iter(child.attrib.values()), "true")
+                    if key == "size" and len(value) <= 3 and value.isascii() and value.isdecimal():
+                        attributes[key] = int(value) / 2
+                    elif key == "highlight":
+                        attributes[key] = next((tone for tone, name in WORD_HIGHLIGHTS.items() if value == name), None)
+                    elif key in WORD_MARKS:
+                        attributes[key] = value not in {"0", "false", "none", "off"}
+        result.append({"source": index, "text": paragraph_text(run), **attributes})
+    return result
+
+
 def images_for(archive: ZipFile, path: str, media_prefix: str) -> dict[str, str]:
     directory, name = posixpath.split(path)
     relation_path = posixpath.join(directory, "_rels", name + ".rels")
@@ -139,6 +172,9 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
         block = {"text": value, "level": int(heading[1]) if heading else 0}
         if detailed:
             block["wordId"] = ids[paragraph]
+            runs = word_runs(paragraph)
+            if runs is not None and len(value) <= 12000 and sum(len(run["text"]) for run in runs) == len(value):
+                block["runs"] = runs
             run = paragraph.find("./{*}r/{*}rPr")
             if run is not None:
                 block["bold"] = run.find("{*}b") is not None

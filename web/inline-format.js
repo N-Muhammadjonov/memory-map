@@ -92,8 +92,8 @@ export function removeTextStyle(node, wrapper) {
 }
 
 function eligibleText(node, root) {
-  return Boolean(node.data.length && node.parentElement && root.contains(node) &&
-    !node.parentElement.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input'));
+  const boundary = node.parentElement?.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input');
+  return Boolean(node.data.length && node.parentElement && root.contains(node) && (!boundary || !root.contains(boundary)));
 }
 
 /** Read actual selected font sizes, including inherited headings and mixed selections. */
@@ -103,7 +103,8 @@ export function selectionFontSize(root, selection) {
   if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
   const points = node => {
     const el = node.nodeType === 1 ? node : node.parentElement;
-    if (!el || el.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input')) return null;
+    const boundary = el?.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input');
+    if (!el || (boundary && root.contains(boundary))) return null;
     const px = parseFloat(root.ownerDocument.defaultView.getComputedStyle(el).fontSize);
     return Number.isFinite(px) ? String(Math.round(px * 7.5) / 10) : null;
   };
@@ -187,7 +188,8 @@ export function startSizeAtCaret(root, selection, value) {
   if (!selection?.rangeCount || !selection.isCollapsed || !root.contains(selection.anchorNode)) return false;
   if (value !== null && !FONT_SIZE_POINTS.includes(Number(value))) return false;
   const anchor = selection.anchorNode.nodeType === 3 ? selection.anchorNode.parentElement : selection.anchorNode;
-  if (!anchor || anchor.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input')) return false;
+  const boundary = anchor?.closest('[contenteditable="false"], .n-code-box, pre, code, button, select, textarea, input');
+  if (!anchor || (boundary && root.contains(boundary))) return false;
   const doc = root.ownerDocument;
   const placeholder = doc.createTextNode(CARET_PLACEHOLDER);
   selection.getRangeAt(0).insertNode(placeholder);

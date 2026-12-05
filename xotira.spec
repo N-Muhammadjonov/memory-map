@@ -6,6 +6,7 @@ import os
 from PyInstaller.utils.hooks import collect_submodules, collect_dynamic_libs, collect_data_files, copy_metadata
 
 hidden = collect_submodules("cryptography.hazmat.primitives.kdf") + ["yaml"]
+pdfium_data = collect_data_files("pypdfium2") + collect_data_files("pypdfium2_raw") + copy_metadata("pypdfium2")
 
 voice_data = []
 voice_binaries = []
@@ -30,8 +31,8 @@ if sys.platform == "win32":  # publisher shown in the file's Properties and in W
 a = Analysis(
     ["app.py"],
     pathex=["."],
-    datas=[("web", "web"), ("brain_bridge.py", "."), ("ai/prompts", "ai/prompts")] + collect_data_files("certifi") + collect_data_files("cmudict") + copy_metadata("cmudict") + voice_data,
-    binaries=voice_binaries,
+    datas=[("web", "web"), ("brain_bridge.py", "."), ("ai/prompts", "ai/prompts")] + collect_data_files("certifi") + collect_data_files("cmudict") + copy_metadata("cmudict") + voice_data + pdfium_data,
+    binaries=voice_binaries + collect_dynamic_libs("pypdfium2_raw"),
     hiddenimports=hidden,
     excludes=["tkinter", "unittest", "pydoc"],
 )

@@ -1,3 +1,4 @@
+import {readRuns, renderRuns, wordDraft} from "./material-format.js";
 import {AttachmentMarkup} from "./attachment-markup.js";
 import {CanvasBoard} from "./canvas-board.js";
 import {MindMapBoard} from "./mind-map.js";
@@ -319,6 +320,7 @@ export class FileViewer {
       filePicker.hidden = true;
       if (suffix) filePicker.accept = "." + suffix;
       const editPage = el("button", suffix === "pdf" ? "Edit form fields" : "Edit text");
+      const editPdfText = el("button", "Edit PDF text");
       const savePage = el("button", "Save changes");
       const cancelPage = el("button", "Cancel");
       const alternatives = el("details");
@@ -330,7 +332,7 @@ export class FileViewer {
       const save = el("button", "Save edits to vault");
       alternatives.append(more, actions);
       actions.append(open, save, upload);
-      const controls = [editPage, savePage, cancelPage, open, save, upload];
+      const controls = [editPage, editPdfText, savePage, cancelPage, open, save, upload];
       const supportsEditing = suffix === "docx" || suffix === "pdf" || TEXT.has(suffix);
       for (const control of controls) control.type = "button";
       savePage.className = "primary";
@@ -339,7 +341,8 @@ export class FileViewer {
 
       const updateControls = () => {
         editPage.hidden = !supportsEditing || Boolean(edit.draft);
-        editPage.disabled = !session.ready || Boolean(edit.pending);
+        editPdfText.hidden = suffix !== "pdf" || Boolean(edit.draft);
+        editPage.disabled = editPdfText.disabled = !session.ready || Boolean(edit.pending);
         savePage.hidden = cancelPage.hidden = !edit.draft;
         alternatives.hidden = Boolean(edit.draft);
       };
@@ -387,13 +390,18 @@ export class FileViewer {
         else await this.editTextPage(session, replace);
         if (edit.draft && session.markup) session.markup.open.hidden = true;
       });
+      click(editPdfText, async () => {
+        await session.markup?.flush();
+        session.markup?.setMode(null);
+        await this.editPdfContent(session);
+        if (edit.draft && session.markup) session.markup.open.hidden = true;
+      });
       if (suffix === "docx") this.container.addEventListener("click", event => {
-        const paragraph = event.target.closest("[data-word-id]");
+        const paragraph = event.target.closest("[data-word-editable]");
         if (!paragraph || !session.ready || edit.draft || session.markup?.mode || !getSelection()?.isCollapsed) return;
         const range = document.caretRangeFromPoint?.(event.clientX, event.clientY);
-        const offset = range?.startContainer === paragraph.firstChild ? range.startOffset : null;
         void execute(async () => {
-          await this.editWordPage(session, paragraph, offset);
+          await this.editWordPage(session, paragraph, range?.cloneRange());
           if (edit.draft && session.markup) session.markup.open.hidden = true;
         })?.catch(() => {});
       }, {signal});
@@ -432,7 +440,7 @@ export class FileViewer {
         })?.catch(() => {});
       });
       updateControls();
-      this.editHost.replaceChildren(editPage, savePage, cancelPage, alternatives, filePicker, message);
+      this.editHost.replaceChildren(editPage, editPdfText, savePage, cancelPage, alternatives, filePicker, message);
     } catch (error) {
       if (this.active === session) {
         message.textContent = error.message;
@@ -442,57 +450,59 @@ export class FileViewer {
     }
   }
 
-  async editWordPage(session, target, offset) {
-    const url = session.path + "?view=docx-edit";
+  async editWordPage(session, target, caret) {
+    const documentPage = this.container.querySelector(".word-page");
+    if (!documentPage?.querySelector("[data-word-editable]")) throw new Error("Open this Word layout in the desktop editor.");
+    const initial = documentPage.cloneNode(true);
+    const changes = wordDraft(documentPage, session.wordRuns);
     const {signal} = session.abort;
-    const {paragraphs} = await this.request(url, {signal});
-    if (this.active !== session) return;
-    const values = new Map(paragraphs.map(item => [item.id, item.text]));
-    const entries = [...this.container.querySelectorAll("[data-word-id]")]
-      .filter(node => values.get(Number(node.dataset.wordId)) === node.textContent);
-    if (!entries.length) throw new Error("This document’s layout needs a desktop editor.");
-    const documentPage = entries[0].closest(".word-page");
-    documentPage.classList.add("is-editing");
-    for (const node of entries) {
-      node.contentEditable = "plaintext-only";
-      node.spellcheck = false;
-      node.setAttribute("autocorrect", "off");
-      node.setAttribute("role", "textbox");
-      node.setAttribute("aria-label", "Paragraph " + (Number(node.dataset.wordId) + 1));
+    documentPage.contentEditable = "true";
+    documentPage.dataset.attachmentEditor = "word";
+    documentPage.setAttribute("role", "textbox");
+    documentPage.setAttribute("aria-label", "Word document");
+    documentPage.setAttribute("aria-multiline", "true");
+    documentPage.spellcheck = false;
+    documentPage.setAttribute("autocorrect", "off");
+    documentPage.focus({preventScroll: true});
+    const selection = getSelection();
+    if (caret && documentPage.contains(caret.startContainer) && !caret.startContainer.parentElement?.closest('[contenteditable="false"]')) {
+      selection.removeAllRanges();
+      selection.addRange(caret);
+    } else {
+      const range = document.createRange();
+      range.selectNodeContents(target || documentPage.querySelector("[data-word-editable]"));
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
     }
-    const paragraph = entries.includes(target) ? target : entries[0];
-    paragraph.focus({preventScroll: true});
-    if (offset !== null && offset !== undefined && paragraph.firstChild?.nodeType === Node.TEXT_NODE) {
-      getSelection()?.collapse(paragraph.firstChild, Math.min(offset, paragraph.firstChild.length));
-    }
-    const keepParagraph = event => {
-      if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") event.preventDefault();
+    const protect = event => {
+      const active = selection.rangeCount && selection.getRangeAt(0);
+      if (active && !active.collapsed &&
+          [...documentPage.querySelectorAll('[contenteditable="false"]')].some(node => active.intersectsNode(node))) {
+        event.preventDefault();
+      }
     };
-    const pastePlainText = event => {
-      if (!event.target.closest("[data-word-id]") || !event.clipboardData) return;
-      const text = event.clipboardData.getData("text/plain");
-      if (!/[\r\n\t]/.test(text)) return;
+    documentPage.addEventListener("beforeinput", protect);
+    const paste = event => {
+      if (!event.clipboardData || event.defaultPrevented) return;
       event.preventDefault();
-      document.execCommand("insertText", false, text.replace(/[\r\n\t]+/g, " "));
+      document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
     };
-    documentPage.addEventListener("beforeinput", keepParagraph);
-    documentPage.addEventListener("paste", pastePlainText);
+    documentPage.addEventListener("paste", paste);
     session.edit.draft = {
       save: () => {
-        const changes = entries.map(node => ({id: Number(node.dataset.wordId), text: node.textContent}))
-          .filter(item => values.get(item.id) !== item.text);
-        return changes.length ? this.request(url, {body: {checksum: session.edit.checksum, paragraphs: changes}, signal}) : null;
+        const paragraphs = changes();
+        return paragraphs.length ? this.request(session.path + "?view=docx-edit", {
+          body: {checksum: session.edit.checksum, rich: true, paragraphs}, signal,
+        }) : null;
       },
-      finish: commit => {
-        documentPage.classList.remove("is-editing");
-        documentPage.removeEventListener("beforeinput", keepParagraph);
-        documentPage.removeEventListener("paste", pastePlainText);
-        for (const node of entries) {
-          node.removeAttribute("contenteditable");
-          node.removeAttribute("role");
-          node.removeAttribute("aria-label");
-          if (!commit) node.textContent = values.get(Number(node.dataset.wordId));
-        }
+      finish: async commit => {
+        documentPage.removeEventListener("beforeinput", protect);
+        documentPage.removeEventListener("paste", paste);
+        if (commit) {
+          const data = await this.request(session.path + "?view=document&layout=page", {signal});
+          if (this.active === session) await this.showOffice(session, data.sections);
+        } else documentPage.replaceWith(initial);
       },
     };
   }
@@ -536,6 +546,105 @@ export class FileViewer {
         }
       },
     };
+  }
+
+  async editPdfContent(session) {
+    if (!session.pdfPage || !session.pdf) throw new Error("Open the PDF page before editing it.");
+    const pageNumber = session.pageNumber;
+    const url = session.path + "?view=pdf-content&page=" + pageNumber;
+    const {signal} = session.abort;
+    const {runs, checksum, background} = await this.request(url, {signal});
+    if (this.active !== session || pageNumber !== session.pageNumber) return;
+    if (checksum !== session.edit.checksum) throw new Error("The PDF changed. Reopen it before editing.");
+    if (!runs.length) throw new Error("This page has no editable PDF text. Open it in a desktop PDF editor to work with scans or embedded content.");
+    const {stage, viewport} = session.pdfPage;
+    const task = session.pdf.getDocument({
+      data: Uint8Array.from(atob(background), char => char.charCodeAt(0)),
+      isEvalSupported: false, enableXfa: false, useWasm: false,
+      cMapUrl: "/pdf/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdf/standard_fonts/",
+    });
+    const canvas = el("canvas");
+    canvas.className = "pdf-text-background";
+    canvas.ariaHidden = "true";
+    try {
+      const doc = await task.promise;
+      const page = await doc.getPage(1);
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      await page.render({canvas, viewport: page.getViewport({scale: viewport.scale}),
+        annotationMode: session.pdfModes.ENABLE}).promise;
+    } finally {
+      await task.destroy();
+    }
+    if (this.active !== session || pageNumber !== session.pageNumber) return;
+    const surface = el("div");
+    surface.className = "pdf-content-editor";
+    surface.contentEditable = "true";
+    surface.dataset.attachmentEditor = "pdf";
+    surface.spellcheck = false;
+    surface.setAttribute("autocorrect", "off");
+    surface.setAttribute("role", "textbox");
+    surface.setAttribute("aria-label", "PDF page text");
+    surface.setAttribute("aria-multiline", "true");
+    const originals = new Map();
+    for (const run of runs) {
+      const text = el("div");
+      text.dataset.pdfId = run.id;
+      const [x, baseline] = viewport.convertToViewportPoint(run.x, run.baseline);
+      text.style.left = 100 * x / viewport.width + "%";
+      text.style.top = 100 * (baseline - .85 * run.size * viewport.scale) / viewport.height + "%";
+      text.style.color = run.color;
+      text.style.setProperty("--pdf-font-size", run.size + "pt");
+      renderRuns(text, [{...run, source: 0}], run.id);
+      surface.append(text);
+      originals.set(run.id, readRuns(text, run.id));
+    }
+    surface.addEventListener("beforeinput", event => {
+      if (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak") event.preventDefault();
+    });
+    surface.addEventListener("paste", event => {
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      document.execCommand("insertText", false, event.clipboardData.getData("text/plain").replace(/[\r\n\t]+/g, " "));
+    });
+    stage.classList.add("pdf-content-active");
+    stage.append(canvas, surface);
+    if (session.pager) session.pager.hidden = true;
+    const syncScale = () => surface.style.setProperty("--material-scale", .75 * viewport.scale * stage.clientWidth / viewport.width);
+    const observer = new ResizeObserver(syncScale);
+    observer.observe(stage);
+    syncScale();
+    const remove = () => { observer.disconnect(); surface.remove(); canvas.remove(); stage.classList.remove("pdf-content-active"); };
+    signal.addEventListener("abort", remove, {once: true});
+    let updated = false;
+    session.edit.draft = {
+      save: async () => {
+        const blocks = new Map([...surface.querySelectorAll("[data-pdf-id]")].map(node => [Number(node.dataset.pdfId), node]));
+        const changes = [...originals].flatMap(([id, baseline]) => {
+          const node = blocks.get(id);
+          const parts = node ? readRuns(node, id, new Map(baseline.map(run => [run.source, run]))) : [];
+          return JSON.stringify(parts) === JSON.stringify(baseline) ? [] : [{id, runs: parts}];
+        });
+        if (!changes.length) return null;
+        const result = await this.request(url, {body: {checksum, runs: changes}, signal});
+        updated = result.changed;
+        return result;
+      },
+      finish: async commit => {
+        remove();
+        signal.removeEventListener("abort", remove);
+        if (session.pager) session.pager.hidden = false;
+        if (commit && updated && this.active === session) {
+          const source = await this.request(session.path, {blob: true, signal});
+          const updatedBytes = new Uint8Array(await (await source.blob()).arrayBuffer());
+          if (this.active !== session) return;
+          const previous = session.pdfTask;
+          await this.showPdf(session, updatedBytes);
+          await previous?.destroy();
+        }
+      },
+    };
+    surface.focus({preventScroll: true});
   }
 
   async editPdfPage(session, replace) {
@@ -676,10 +785,10 @@ export class FileViewer {
     next.addEventListener("click", () => { void change(session.pageNumber + 1); });
     pager.append(previous, label, next);
     this.tools.replaceChildren(pager);
-    await change(1);
+    await change(session.pageNumber);
   }
 
-  previewTable(rows, wordRows) {
+  previewTable(rows, wordRows, session) {
     const table = el("table");
     const body = el("tbody");
     for (const [index, row] of rows.entries()) {
@@ -687,7 +796,7 @@ export class FileViewer {
       line.append(...row.map((value, column) => {
         const cell = el("td");
         const paragraphs = wordRows?.[index]?.[column];
-        if (paragraphs?.length) cell.append(...paragraphs.map(block => this.officeParagraph(block)));
+        if (paragraphs?.length) cell.append(...paragraphs.map(block => this.officeParagraph(block, session)));
         else cell.textContent = value;
         return cell;
       }));
@@ -697,9 +806,18 @@ export class FileViewer {
     return table;
   }
 
-  officeParagraph(block) {
+  officeParagraph(block, session) {
     const paragraph = el(block.level ? "h" + Math.min(block.level, 6) : "p", block.text || "");
-    if (Number.isInteger(block.wordId)) paragraph.dataset.wordId = block.wordId;
+    if (Number.isInteger(block.wordId)) {
+      paragraph.dataset.wordId = block.wordId;
+      if (block.runs) {
+        paragraph.dataset.wordEditable = "true";
+        session.wordRuns.set(block.wordId, block.runs);
+        renderRuns(paragraph, block.runs, block.wordId);
+        return paragraph;
+      }
+      paragraph.contentEditable = "false";
+    }
     if (block.bold) paragraph.style.fontWeight = "700";
     if (block.italic) paragraph.style.fontStyle = "italic";
     if (block.size) paragraph.style.fontSize = Math.min(48, Math.max(8, block.size)) + "pt";
@@ -711,6 +829,7 @@ export class FileViewer {
       this.message("This document has no readable preview. You can download the original.");
       return;
     }
+    session.wordRuns = new Map();
     const pages = sections.flatMap(section => {
       if (section.blocks || section.rows) return [section];
       return textPreviewPages(section.text || "").map(text => ({title: section.title, text}));
@@ -727,15 +846,16 @@ export class FileViewer {
       const images = [];
       if (section.blocks) {
         for (const block of section.blocks) {
-          if (block.rows) article.append(this.previewTable(block.rows, block.cells));
+          if (block.rows) article.append(this.previewTable(block.rows, block.cells, session));
           else if (block.image) {
             const figure = el("img");
             figure.alt = "Image from the document";
             figure.src = block.image;
+            figure.contentEditable = "false";
             article.append(figure);
             images.push(this.decodeImage(figure).catch(() => figure.remove()));
           } else {
-            article.append(this.officeParagraph(block));
+            article.append(this.officeParagraph(block, session));
           }
         }
       } else if (section.rows) {
@@ -751,6 +871,7 @@ export class FileViewer {
   async showPdf(session, data) {
     const pdf = await import("/pdf/pdf.mjs");
     if (this.active !== session) return;
+    session.pdf = pdf;
     pdf.GlobalWorkerOptions.workerSrc = "/pdf/pdf.worker.mjs";
     session.pdfTask = pdf.getDocument({
       data, cMapUrl: "/pdf/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdf/standard_fonts/",

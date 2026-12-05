@@ -1,3 +1,4 @@
+import {materialRoot} from "./material-format.js";
 import {saveBlob} from "./native-downloads.js";
 import {t} from "./i18n.js";
 import {applyInlineStyle, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, selectionFontSize} from "./inline-format.js";
@@ -1158,19 +1159,25 @@ export class NotionEditor {
       this.updateBubble();
     });
     const fontPick = document.getElementById("font-size-select");
-    let fontRange = null, fontCaret = null;
+    let fontRange = null, fontTarget = null;
+    const formattingRoot = selection => {
+      if (!selection?.rangeCount) return null;
+      const material = materialRoot(selection.anchorNode);
+      const root = material || this.doc;
+      if (material?.contentEditable !== "true" && root !== this.doc) return null;
+      if (root === this.doc && (this.readOnly || materialRoot(selection.focusNode))) return null;
+      return root.contains(selection.anchorNode) && root.contains(selection.focusNode) ? root : null;
+    };
     const captureFontRange = () => {
       const selection = window.getSelection();
-      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
-      const inDoc = Boolean(focused && selection?.rangeCount && this.doc.contains(selection.getRangeAt(0).startContainer) &&
-        this.doc.contains(selection.getRangeAt(0).endContainer));
-      fontRange = inDoc && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
-      fontCaret = inDoc && selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+      fontTarget = formattingRoot(selection);
+      fontRange = fontTarget ? selection.getRangeAt(0).cloneRange() : null;
     };
     const syncFontSize = () => {
       if (!fontPick || document.activeElement === fontPick) return;
-      const focused = document.activeElement === this.doc || this.doc.contains(document.activeElement);
-      const size = this.readOnly || !focused ? null : selectionFontSize(this.doc, window.getSelection());
+      const selection = window.getSelection();
+      const root = formattingRoot(selection);
+      const size = root?.contains(document.activeElement) ? selectionFontSize(root, selection) : null;
       fontPick.querySelector('[data-current-size]')?.remove();
       if (size && size !== "mixed" && !FONT_SIZE_POINTS.includes(Number(size))) {
         const option = new Option(`${size} pt`, size);
@@ -1181,47 +1188,52 @@ export class NotionEditor {
       fontPick.value = size || "";
     };
     this.syncFontSize = syncFontSize;
-    this.resetFontRange = () => { fontRange = null; fontCaret = null; };
+    this.resetFontRange = () => { fontRange = null; fontTarget = null; };
     document.addEventListener("selectionchange", () => {
-      if (document.activeElement === this.doc) captureFontRange();
+      if (document.activeElement !== fontPick) captureFontRange();
       syncFontSize();
     });
     document.addEventListener("focusin", event => {
-      if (event.target !== fontPick && !this.doc.contains(event.target)) { fontRange = null; fontCaret = null; }
+      if (event.target !== fontPick && !this.doc.contains(event.target) && !materialRoot(event.target)) this.resetFontRange();
       syncFontSize();
     });
     fontPick?.addEventListener("pointerdown", () => { if (document.activeElement !== fontPick) captureFontRange(); });
-    fontPick?.addEventListener("blur", () => { fontRange = null; fontCaret = null; syncFontSize(); });
-    for (const control of document.querySelectorAll('[data-note-format]')) {
-      control.addEventListener('pointerdown', event => event.preventDefault());
-      control.addEventListener('click', () => {
-        if (this.readOnly || !this.doc.contains(window.getSelection()?.anchorNode) || !this.doc.contains(window.getSelection()?.focusNode)) return;
-        document.execCommand(control.dataset.noteFormat);
+    fontPick?.addEventListener("blur", () => { this.resetFontRange(); syncFontSize(); });
+    const finishFormat = root => {
+      if (root === this.doc) {
         this.emit();
         this.updateBubble();
+      }
+    };
+    for (const control of document.querySelectorAll('[data-note-format]')) {
+      control.addEventListener("pointerdown", event => event.preventDefault());
+      control.addEventListener("click", () => {
+        const selection = window.getSelection();
+        const root = formattingRoot(selection);
+        if (!root) return;
+        const command = control.dataset.noteFormat;
+        if (command === "highlight") applyInlineStyle(root, selection, "highlight", "yellow");
+        else document.execCommand(command);
+        finishFormat(root);
       });
     }
     fontPick?.addEventListener("change", () => {
-      if (this.readOnly || !fontPick.value) return;
+      if (!fontPick.value) return;
       const value = fontPick.value === "default" ? null : fontPick.value;
-      if (value === null || FONT_SIZE_POINTS.includes(Number(value))) {
-        if (document.activeElement === this.doc) captureFontRange();
-        if (fontRange && this.doc.contains(fontRange.startContainer) && this.doc.contains(fontRange.endContainer) && !fontRange.collapsed) {
-          this.bubbleRange = fontRange;
-          this.restoreBubbleSelection();
-          if (applyInlineStyle(this.doc, window.getSelection(), "size", value)) this.emit();
-        } else if (fontCaret && this.doc.contains(fontCaret.startContainer)) {
-          // No selection: the chosen size applies to the text typed next.
-          const caret = fontCaret.cloneRange();
-          this.doc.focus({preventScroll: true});
-          const selection = window.getSelection();
-          selection.removeAllRanges();selection.addRange(caret);
-          if (startSizeAtCaret(this.doc, selection, value)) this.emit();
-        }
+      if (value !== null && !FONT_SIZE_POINTS.includes(Number(value))) return;
+      if (document.activeElement !== fontPick) captureFontRange();
+      const root = fontTarget, range = fontRange;
+      if (root?.isConnected && range && root.contains(range.startContainer) && root.contains(range.endContainer)) {
+        root.focus({preventScroll: true});
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const changed = range.collapsed ? startSizeAtCaret(root, selection, value) :
+          applyInlineStyle(root, selection, "size", value);
+        if (changed) finishFormat(root);
       }
-      fontRange = null;fontCaret = null;
+      this.resetFontRange();
       syncFontSize();
-      this.updateBubble();
     });
     const blockPick = this.bubble.querySelector(".bubble-block-pick");
     blockPick?.addEventListener("change", () => {
