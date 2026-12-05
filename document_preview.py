@@ -228,6 +228,8 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
     if container is None:
         return []
     blocks = []
+    sheets = []
+    sheet_start = 0
     text = []
     size = 0
     ids = {paragraph: index for index, paragraph in enumerate(root.iterfind(".//{*}p"))} if detailed else {}
@@ -311,6 +313,11 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
             blocks.append(block)
             if targets and "runs" not in block:
                 blocks.extend(image_blocks(archive, item, targets, budget))
+            section = item.find("{*}pPr/{*}sectPr") if detailed else None
+            if section is not None:
+                sheets.append({"start": sheet_start, "end": len(blocks), "layout": word_sheet_layout(section),
+                               "continuous": word_value(section.find("{*}type"), "val") == "continuous"})
+                sheet_start = len(blocks)
             text.append(paragraph)
             size += len(paragraph) + 1
         elif tag == "tbl":
@@ -321,7 +328,18 @@ def word_sections(archive: ZipFile, root: ElementTree.Element, budget: list[int]
             break
     result = {"text": "\n".join(text)}
     if detailed:
-        result["layout"] = word_sheet_layout(container.find("{*}sectPr"))
+        final_section = container.find("{*}sectPr")
+        result["layout"] = word_sheet_layout(final_section)
+        if sheets:
+            if sheet_start < len(blocks):
+                sheets.append({"start": sheet_start, "end": len(blocks), "layout": result["layout"],
+                               "continuous": final_section is not None and word_value(final_section.find("{*}type"), "val") == "continuous"})
+            inherited = result["layout"]
+            for sheet in reversed(sheets):
+                if sheet["continuous"]:
+                    sheet["layout"] = {**inherited, **sheet["layout"]}
+                inherited = sheet["layout"]
+            result["sheets"] = sheets
     if detailed or any("rows" in block or "image" in block or block.get("level") for block in blocks):
         result["blocks"] = blocks
     return [result]

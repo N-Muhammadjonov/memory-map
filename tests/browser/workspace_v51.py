@@ -167,6 +167,15 @@ def check_complex_materials(page):
     docx = attach_in_note(page, "layout.docx", complex_docx())
     docx.locator(".note-file-toggle").click()
     expect(docx.locator(".word-inline-object img")).to_be_visible()
+    sheets = docx.locator(".word-sheet")
+    expect(sheets).to_have_count(2)
+    expect(sheets.last).to_contain_text("Landscape appendix")
+    for sheet, width in [(sheets.first, 612), (sheets.last, 842)]:
+        assert sheet.evaluate("""(sheet, width) => {
+          const reference = document.createElement('section');
+          reference.style.inlineSize = `min(100%, ${width}pt)`;
+          return sheet.style.inlineSize === reference.style.inlineSize;
+        }""", width)
     expect(docx.locator('td[rowspan="2"][colspan="2"]')).to_contain_text("Merged heading")
     docx.locator(".word-linked-text").click()
     expect(docx.get_by_label("Word document")).to_be_visible()

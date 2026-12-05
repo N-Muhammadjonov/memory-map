@@ -93,6 +93,14 @@ function el(tag, text) {
   return element;
 }
 
+function sizeWordPaper(element, paper) {
+  if (paper.width) element.style.inlineSize = `min(100%, ${paper.width}pt)`;
+  if (paper.height) element.style.minBlockSize = paper.height + "pt";
+  for (const side of ["top", "right", "bottom", "left"]) {
+    if (Number.isFinite(paper[side])) element.style.setProperty(`--word-${side}`, paper[side] + "pt");
+  }
+}
+
 async function readMapBlob(blob) {
   if (blob.size > MIND_MAP_LIMIT) throw new Error("The mind map exceeds 2 MiB.");
   const bytes = await blob.arrayBuffer();
@@ -862,34 +870,44 @@ export class FileViewer {
       const section = pages[page - 1];
       const article = el("article");
       article.className = "markup-document";
+      const sheets = section.sheets || [];
+      const paperWidth = sheets.length ? Math.max(0, ...sheets.map(sheet => sheet.layout.width || 0)) : section.layout?.width;
       if (extension(session.file.name) === "docx") {
         article.classList.add("word-page");
-        const paper = section.layout || {};
-        if (paper.width) article.style.inlineSize = `min(100%, ${paper.width}pt)`;
-        if (paper.height) article.style.minBlockSize = paper.height + "pt";
-        for (const side of ["top", "right", "bottom", "left"]) {
-          if (Number.isFinite(paper[side])) article.style.setProperty(`--word-${side}`, paper[side] + "pt");
-        }
+        if (sheets.length) article.classList.add("word-sectioned");
+        else sizeWordPaper(article, section.layout || {});
       }
       const tables = [section.rows, ...(section.blocks || []).map(block => block.rows)].filter(Boolean);
       const columns = Math.max(0, ...tables.flatMap(rows => rows.map(row => row.length)));
       if (columns > 6 && !section.layout?.width) article.style.inlineSize = Math.min(3400, columns * 110) + "px";
       if (section.title) article.append(el("h3", section.title));
       const images = [];
-      if (section.blocks) {
-        for (const block of section.blocks) {
-          if (block.rows) article.append(this.previewTable(block.rows, block.cells, session, block.spans));
+      const renderBlocks = (container, blocks) => {
+        for (const block of blocks) {
+          if (block.rows) container.append(this.previewTable(block.rows, block.cells, session, block.spans));
           else if (block.image) {
             const figure = el("img");
             figure.alt = "Image from the document";
             figure.src = block.image;
             figure.contentEditable = "false";
-            article.append(figure);
+            container.append(figure);
             images.push(this.decodeImage(figure).catch(() => figure.remove()));
           } else {
-            article.append(this.officeParagraph(block, session));
+            container.append(this.officeParagraph(block, session));
           }
         }
+      };
+      if (section.blocks) {
+        if (sheets.length) {
+          for (const sheet of sheets) {
+            const paper = el("section");
+            paper.className = sheet.continuous ? "word-sheet word-sheet-continuous" : "word-sheet";
+            if (sheet.continuous) sizeWordPaper(paper, {...sheet.layout, height: undefined});
+            else sizeWordPaper(paper, sheet.layout);
+            renderBlocks(paper, section.blocks.slice(sheet.start, sheet.end));
+            article.append(paper);
+          }
+        } else renderBlocks(article, section.blocks);
       } else if (section.rows) {
         article.append(this.previewTable(section.rows));
       } else {
@@ -901,7 +919,7 @@ export class FileViewer {
       await Promise.all(images);
       if (this.active === session) {
         const mounted = this.annotate(session, page, article, "markup-fixed");
-        if (section.layout?.width && session.markup.stage) session.markup.stage.style.inlineSize = `min(${section.layout.width}pt, 100%)`;
+        if (paperWidth && session.markup.stage) session.markup.stage.style.inlineSize = `min(${paperWidth}pt, 100%)`;
         await mounted;
       }
     });

@@ -28,6 +28,7 @@ def complex_docx():
         <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>
         <w:tc><w:p><w:r><w:t>Second row</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
         <w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr><w:r><w:t>Section ending</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Landscape appendix</w:t></w:r></w:p>
         <w:sectPr><w:pgSz w:w="16840" w:h="11900"/><w:pgMar w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>'''
     relationships = b'''<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
         <Relationship Id="rImage" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>
@@ -63,7 +64,10 @@ class MaterialLayoutTests(unittest.TestCase):
             self.skipTest("Desktop image support is not installed")
         layout, = preview_office("layout.docx", original, detailed=True)["sections"]
         self.assertEqual(layout["layout"], {"width": 842, "height": 595, "right": 72, "left": 72})
-        first, table, section = layout["blocks"]
+        first, table, section, appendix = layout["blocks"]
+        self.assertEqual(appendix["text"], "Landscape appendix")
+        self.assertEqual([sheet["layout"]["width"] for sheet in layout["sheets"]], [612, 842])
+        self.assertEqual([(sheet["start"], sheet["end"]) for sheet in layout["sheets"]], [(0, 3), (3, 4)])
         self.assertEqual(first["layout"], {"align": "center", "before": 12, "line": 2})
         self.assertTrue(first["runs"][1]["images"][0]["image"].startswith("data:image/png;base64,"))
         self.assertTrue(first["runs"][2]["link"])
