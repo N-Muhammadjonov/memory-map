@@ -65,7 +65,7 @@ export class TrashDrop {
     this.preview?.remove();
     const preview = document.createElement("div");
     preview.className = "drag-preview";
-    preview.textContent = `${this.entry?.kind === "folder" ? "📁" : this.entry?.kind === "file" ? "📎" : "📝"} ${control.title || control.textContent?.replace("⠿", "").trim() || "Item"}`;
+    preview.textContent = `${this.entry?.kind === "folder" ? "📁" : this.entry?.kind === "file" ? "📎" : "📝"} ${control.title || control.textContent?.trim() || "Item"}`;
     Object.assign(preview.style, {left: `${Math.max(0, Math.min(event.clientX || 0, innerWidth - 300))}px`, top: `${Math.max(0, Math.min(event.clientY || 0, innerHeight - 42))}px`});
     document.body.append(preview);
     this.preview = preview;
@@ -94,7 +94,6 @@ export class TrashDrop {
     const grip = document.createElement("span");
     grip.className = "trash-grip";
     grip.setAttribute("aria-hidden", "true");
-    grip.textContent = "⠿";
     control.append(grip);
 
     const targetAt = event => {

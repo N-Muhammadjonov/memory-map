@@ -7,9 +7,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/assets/memory-map.svg" type="image/svg+xml">
   <title>Memory Map</title>
-  <link rel="stylesheet" href="/styles.css?v=50">
+  <link rel="stylesheet" href="/styles.css?v=54-relationships1">
   <script src="/prefs-boot.js?v=50"></script>
-  <script type="module" src="/app.js?v=50"></script>
+  <script type="module" src="/app.js?v=54-relationships1"></script>
 </head>
 <body>
   <main class="gate" id="gate">
@@ -102,7 +102,10 @@
         <div class="side-filter-row">
           <input id="search" type="search" maxlength="200" placeholder="Filter…" aria-label="Filter notes">
         </div>
-        <div id="filters" class="filters" aria-label="Tags"></div>
+        <details id="tag-filters" class="tag-filters" hidden>
+          <summary id="tag-filter-label">Tags</summary>
+          <div id="filters" class="filters" aria-label="Tags"></div>
+        </details>
 
         <div id="pinned-section" class="pinned-section" hidden>
           <div class="side-label" data-i18n="favorites">Favorites</div>
@@ -111,7 +114,7 @@
 
         <div class="notes-heading">
           <span class="side-label" id="list-heading">Notes</span>
-          <button id="create-note" class="icon-btn" type="button" title="New note" aria-label="New note">+</button>
+          <div class="folder-heading-actions"><button id="create-folder" class="icon-btn" type="button" title="New folder" aria-label="New folder"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 6h7l2 2h9v12H3z"/><path d="M12 11v6m-3-3h6"/></svg></button><button id="create-note" class="icon-btn" type="button" title="New note" aria-label="New note">+</button></div>
         </div>
         <ul id="notes" class="notes"></ul>
       </div>
@@ -127,9 +130,8 @@
 
       </div><!-- library-scroll -->
       <div class="sidebar-bottom">
-        <label class="side-foot-btn" id="folder-picker" title="Import a vault or folder"><span data-i18n="import-btn">Import</span>
-          <input id="folder-input" type="file" webkitdirectory aria-label="Import vault folder">
-        </label>
+        <button type="button" class="side-foot-btn" id="folder-picker" title="Import ZIP, notes or folder" aria-haspopup="dialog"><span data-i18n="import-btn">Import</span></button>
+        
         <button id="trash" class="side-foot-btn" type="button" aria-pressed="false">Trash</button>
         <button id="empty-trash" class="side-foot-btn danger" type="button" hidden>Clear</button>
         <button id="lock" class="side-foot-btn" type="button">Lock</button>
@@ -140,12 +142,11 @@
     <!-- Clean Main Stage -->
     <section class="stage" aria-label="Workspace">
       <header class="stage-bar">
-        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-pressed="true">◧</button>
-        <button type="button" id="nav-back" class="icon-btn" title="Back" disabled>←</button>
-        <button type="button" id="nav-forward" class="icon-btn" title="Forward" disabled>→</button>
+        <button type="button" id="toggle-sidebar" class="icon-btn" title="Sidebar (⌘\)" aria-label="Sidebar" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></svg></button>
+        <button type="button" id="nav-back" class="icon-btn" title="Back" aria-label="Back" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m13 6-6 6 6 6m-6-6h13"/></svg></button>
+        <button type="button" id="nav-forward" class="icon-btn" title="Forward" aria-label="Forward" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m11 6 6 6-6 6m6-6H4"/></svg></button>
         <nav class="stage-tabs" aria-label="Open tabs">
           <button id="tab-map" type="button" aria-pressed="true">Graph</button>
-          <button id="tab-db" type="button" aria-pressed="false">Databases</button>
           <div class="note-tabs" id="note-tabs"></div>
           <div class="note-tab file-tab" id="file-tab" hidden>
             <button id="tab-file" type="button" aria-pressed="false">File</button>
@@ -154,17 +155,16 @@
         </nav>
         <div class="stage-right">
           <button type="button" id="focus-timer" class="ghost-btn timer-btn" title="Open Focus Timer">⏱ 25:00</button>
-          <button type="button" id="toggle-split" class="icon-btn" title="Split view: 3D graph and note" aria-label="Split view" aria-pressed="false">◫</button>
-          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false">⛶</button>
+          <button type="button" id="toggle-zen" class="icon-btn" title="Focus mode (⌘⇧F)" aria-label="Focus mode" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9V5h4m6 0h4v4m0 6v4h-4m-6 0H5v-4"/></svg></button>
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
           <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling and fix clear typos after Space on this device">
-            <span data-i18n="spell-check">Spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
+            <span data-i18n="spell-check">English spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
           </div></details>
           <button type="button" id="cycle-theme" class="ghost-btn" title="Theme: Dark / Slate / Paper">Theme</button>
-          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false">◨</button>
+          <button type="button" id="toggle-inspector" class="icon-btn" title="Details panel" aria-label="Details panel" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M15 5v14"/></svg></button>
           <button type="button" id="emergency-lock" class="ghost-btn danger" title="Emergency lock (⌘⇧L)">Lock now</button>
           <details class="menu" id="file-menu">
             <summary class="icon-btn" title="More actions" aria-label="More actions">···</summary>
@@ -175,8 +175,7 @@
               <button type="button" id="open-clipper">Web Clipper…</button>
               <button type="button" id="menu-folder">Import vault folder</button>
               <button type="button" id="import">Import file (.md / .txt)</button>
-              <button type="button" id="import-markdown-zip">Import Obsidian / Markdown ZIP</button>
-              <button type="button" id="import-web-zip">Import Notion / Web Export ZIP</button>
+              <button type="button" id="import-zip">Import ZIP…</button>
               <button type="button" id="import-properties">Import legacy note properties</button>
               <button type="button" id="open-ai-chat" data-i18n="ai-title">AI assistant</button>
               <button type="button" id="open-ai-providers" data-i18n="ai-settings-title">AI settings</button>
@@ -190,56 +189,95 @@
 
       <!-- Knowledge graph -->
       <section class="home" id="home-panel" aria-label="Home"></section>
-      <section class="map" id="map-panel" aria-label="Knowledge graph">
-        <canvas id="graph" tabindex="0" aria-label="3D knowledge graph"></canvas>
-        <div class="map-meta" id="graph-meta">
-          <span id="graph-count" aria-live="polite"></span>
-          <label class="sr-only" for="graph-group">Graph topic</label>
-          <select id="graph-group"><option value="">All topics</option></select>
-          <label class="sr-only" for="graph-mode">Graph view</label>
-          <select id="graph-mode">
-            <option value="3d">3D</option><option value="2d">2D</option>
-            <option value="layered">Layers</option><option value="list">List</option>
-          </select>
-        </div>
-
-        <section id="graph-list-panel" aria-label="Graph nodes" hidden>
-          <ul id="graph-list" class="compact-list"></ul>
-          <button id="graph-list-more" type="button">Show more</button>
-        </section>
-
-        <div class="map-empty" id="map-empty" hidden>
-          <p id="map-message">Add a note or import a folder.</p>
-          <div class="empty-btns">
-            <button id="map-import" type="button" class="primary">Choose folder</button>
-            <button id="examples" type="button">Add sample notes</button>
+      <section class="map" id="map-panel" aria-labelledby="graph-heading">
+        <header class="graph-header">
+          <div class="graph-title" id="graph-meta">
+            <h2 id="graph-heading">Knowledge graph</h2>
+            <span id="graph-count" aria-live="polite"></span>
           </div>
-        </div>
+        </header>
+        <div class="graph-workspace">
+          <div class="graph-plot" id="graph-plot">
+            <div class="graph-tools" id="graph-tools">
+              <div class="graph-view-controls">
+                <label class="sr-only" for="graph-grouping">Group graph by</label>
+                <select id="graph-grouping">
+                  <option value="topic">By topic</option><option value="folder">By folder</option><option value="type">By note type</option>
+                </select>
+                <label class="sr-only" for="graph-mode">Graph view</label>
+                <select id="graph-mode">
+                  <option value="3d">3D view</option><option value="2d">2D view</option>
+                  <option value="layered">Layers</option><option value="list">List</option>
+                </select>
+              </div>
+              <details class="graph-legend" id="graph-legend" aria-label="Graph groups" hidden>
+                <summary>Groups</summary>
+                <div id="graph-group-chips" class="graph-group-chips"></div>
+              </details>
+            </div>
+            <canvas id="graph" tabindex="0" aria-label="3D knowledge graph" aria-describedby="graph-help"></canvas>
+            <section id="graph-list-panel" aria-label="Graph nodes" hidden>
+              <ul id="graph-list" class="compact-list"></ul>
+              <button id="graph-list-more" type="button">Show more</button>
+            </section>
+            <div class="map-empty" id="map-empty" hidden>
+              <p id="map-message">Add a note or import a folder.</p>
+              <div class="empty-btns">
+                <button id="map-import" type="button" class="primary">Choose folder</button>
+                <button id="examples" type="button">Add sample notes</button>
+              </div>
+            </div>
 
-        <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
-          <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body" title="Show or hide graph controls">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10.5 3.5L6 8l4.5 4.5M6.5 3.5L2 8l4.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <div class="map-pill-body" id="graph-controls-body" hidden>
-            <input id="graph-search" type="search" class="graph-search-input" placeholder="Find node…" aria-label="Find a node">
-            <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
-            <button type="button" id="focus" aria-pressed="false" title="Select a note or search for a node and press Enter">Link depth</button>
-            <select id="depth" aria-label="Distance from the selected note" hidden>
-              <option value="1">Direct links</option>
-              <option value="2">Up to 2 links away</option>
-              <option value="3">Up to 3 links away</option>
-            </select>
-            <span id="graph-scope-note" hidden></span>
-            <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
-            <button type="button" id="labels" aria-pressed="false" title="Show all labels">Labels</button>
-            <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
-            <button type="button" id="living-toggle" aria-pressed="false" title="Animate the graph">Motion</button>
-            <button type="button" id="path-btn" title="Find a path between notes">Path</button>
-            <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
-            <button type="button" id="relayout" title="Arrange nodes by topic">Auto arrange</button>
-            <button type="button" id="fit" title="Fit graph to screen">Fit</button>
-            <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+            <p id="graph-help" class="graph-help">Drag to orbit · Scroll to zoom</p>
+            <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
+              <div class="graph-dock">
+                <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+                <span id="graph-zoom" aria-label="Zoom">100%</span>
+                <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+                <button type="button" id="fit" title="Fit graph to screen">Fit</button>
+                <button type="button" id="graph-controls-toggle" class="map-pill-toggle" aria-expanded="false" aria-controls="graph-controls-body">Options</button>
+              </div>
+              <div class="map-pill-body" id="graph-controls-body" hidden>
+                <button type="button" id="open-feedback" data-i18n="fb-open">Send feedback</button>
+                <button type="button" id="graph-orphans" aria-pressed="false" data-i18n="graph-orphans">Unlinked notes</button>
+                <button type="button" id="labels" aria-pressed="false" title="Show note and file labels">Labels</button>
+                <button type="button" id="map-files" aria-pressed="true" hidden title="Show files">Files</button>
+                <button type="button" id="living-toggle" aria-pressed="false" title="Automatically rotate the 3D map">Auto-rotate</button>
+                <button type="button" id="graph-flow" aria-pressed="false" title="Show points of light moving along links">Link flow</button>
+                <button type="button" id="path-btn" title="Find a path between notes">Path</button>
+                <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
+                <button type="button" id="relayout" title="Reset positions and camera">Auto arrange</button>
+                <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
+              </div>
+            </div>
           </div>
+
+          <aside class="graph-inspector" id="graph-inspector" aria-labelledby="graph-item-title" hidden>
+            <div class="graph-inspector-top">
+              <span class="graph-item-kind" id="graph-item-kind"></span>
+              <button type="button" class="icon-btn" id="graph-inspector-close" aria-label="Close graph details">×</button>
+            </div>
+            <h3 id="graph-item-title"></h3>
+            <p id="graph-item-preview" class="graph-item-preview" hidden></p>
+            <fieldset id="graph-note-colors" class="graph-note-colors" hidden>
+              <legend>Note color</legend>
+              <div id="graph-note-swatches" class="graph-note-swatches"></div>
+              <label class="graph-custom-color">Custom <input id="graph-note-color" type="color" aria-label="Custom note color"></label>
+              <button type="button" id="graph-color-reset" class="ghost-btn">Use group color</button>
+            </fieldset>
+            <div class="graph-item-actions">
+              <button type="button" class="primary" id="graph-item-open">Open note</button>
+              <button type="button" id="focus" aria-pressed="false">Isolate</button>
+              <label class="sr-only" for="depth">Distance from the selected note</label>
+              <select id="depth" hidden>
+                <option value="1">1 hop</option><option value="2">2 hops</option><option value="3">3 hops</option>
+              </select>
+            </div>
+            <section class="graph-item-related" aria-labelledby="graph-related-heading">
+              <h4 id="graph-related-heading">Connections</h4>
+              <ul id="graph-related"></ul>
+            </section>
+          </aside>
         </div>
       </section>
 
@@ -265,66 +303,230 @@
       <!-- Note workspace -->
       <article class="reading" id="reading-panel" hidden>
         <header class="note-bar">
-          <div class="note-bar-meta">
-            <p id="reader-path" class="page-path">Notes</p>
-            <span id="note-stats" class="note-stats"></span>
-            <span id="saved" class="saved-dot" aria-live="polite"></span>
-            <button class="ghost-btn" id="reload-note" type="button" hidden>Reload</button>
-          </div>
-          <div class="note-bar-right">
-            <button id="note-undo" type="button" class="icon-btn" title="Undo (⌘Z)" aria-label="Undo" disabled>↶</button>
-            <button id="note-redo" type="button" class="icon-btn" title="Redo (⌘⇧Z)" aria-label="Redo" disabled>↷</button>
-            <select id="font-size-select" class="compact" title="Text size (selected text, or the text you type next)" aria-label="Text size">
-              <option value="">Text size</option>
-              <option value="mixed" disabled>Mixed sizes</option>
-              <option value="default">Default</option>
-              <option value="8">8 pt</option>
-              <option value="9">9 pt</option>
-              <option value="10">10 pt</option>
-              <option value="11">11 pt</option>
-              <option value="12">12 pt</option>
-              <option value="14">14 pt</option>
-              <option value="16">16 pt</option>
-              <option value="18">18 pt</option>
-              <option value="20">20 pt</option>
-              <option value="22">22 pt</option>
-              <option value="24">24 pt</option>
-              <option value="26">26 pt</option>
-              <option value="28">28 pt</option>
-              <option value="32">32 pt</option>
-              <option value="36">36 pt</option>
-              <option value="48">48 pt</option>
-              <option value="72">72 pt</option>
-            </select>
-            <div class="note-format-ribbon" role="group" aria-label="Text formatting">
-              <button type="button" class="compact" data-note-format="bold" title="Bold" aria-label="Bold"><b>B</b></button>
-              <button type="button" class="compact" data-note-format="italic" title="Italic" aria-label="Italic"><i>I</i></button>
-              <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
-              <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+          <section id="note-ribbon" class="note-ribbon" aria-label="Editing tools" data-ribbon-active="text">
+            <div class="note-ribbon-head">
+              <p id="reader-path" class="page-path">Notes</p>
+              <div class="note-ribbon-tabs" role="tablist" aria-label="Editing groups">
+                <button type="button" id="ribbon-tab-text" role="tab" data-ribbon-tab="text" aria-controls="ribbon-text" aria-selected="true">Home</button>
+                <button type="button" id="ribbon-tab-insert" role="tab" data-ribbon-tab="insert" aria-controls="ribbon-insert" aria-selected="false" tabindex="-1">Insert</button>
+                <button type="button" id="ribbon-tab-draw" role="tab" data-ribbon-tab="draw" aria-controls="ribbon-draw" aria-selected="false" tabindex="-1">Draw</button>
+                <button type="button" id="ribbon-tab-layout" role="tab" data-ribbon-tab="layout" aria-controls="ribbon-layout" aria-selected="false" tabindex="-1">Layout</button>
+                <button type="button" id="ribbon-tab-review" role="tab" data-ribbon-tab="review" aria-controls="ribbon-review" aria-selected="false" tabindex="-1">Review</button>
+                <button type="button" id="ribbon-tab-view" role="tab" data-ribbon-tab="view" aria-controls="ribbon-view" aria-selected="false" tabindex="-1">View</button>
+              </div>
+              <div class="note-ribbon-meta">
+                <span id="note-stats" class="note-stats"></span>
+                <span id="saved" class="saved-dot" aria-live="polite"></span>
+                <button class="ghost-btn" id="reload-note" type="button" hidden>Reload</button>
+                <button class="ghost-btn" id="pin-note" type="button" aria-pressed="false" title="Add to favorites">☆</button>
+                <details class="menu note-more" id="note-more" hidden>
+                  <summary class="ghost-btn" aria-label="More note actions" title="More note actions">More <span aria-hidden="true">⌄</span></summary>
+                  <div class="dropdown" id="note-more-actions">
+                    <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
+                    <button class="ghost-btn" id="word-goal-btn" type="button" title="Set daily word goal">Goal</button>
+                    <button class="ghost-btn" id="voice-note" type="button" aria-pressed="false" title="Dictate into this note">Voice</button>
+                    <button class="ghost-btn" id="lock-note-btn" type="button" title="Password-protect this note">🔒</button>
+                    <button class="ghost-btn" id="share-note" type="button" title="Publish only this note with a public link">Share</button>
+                    <button class="ghost-btn" id="study-note" type="button" title="Study flashcards from this note">Study</button>
+                    <button class="ghost-btn" id="note-history" type="button">History</button>
+                    <button class="ghost-btn" id="print-note" hidden type="button" title="Export note as PDF">Export PDF</button>
+                    <button class="ghost-btn" id="print-current-note" hidden type="button">Print…</button>
+                    <button class="ghost-btn" id="word-export" hidden type="button" title="Export note as Word">Export DOCX</button>
+                    <button class="ghost-btn" id="draw-note" type="button" title="Add a drawing">Drawing</button>
+                    <button class="ghost-btn" id="toggle-source" type="button" aria-pressed="false" title="Markdown source view">MD</button>
+                  </div>
+                </details>
+              </div>
             </div>
-            <button id="note-ai-chat" type="button" class="ghost-btn" data-i18n="ai-title">AI assistant</button>
-            <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
-            <button id="note-mind-new" type="button" class="ghost-btn">+ Mind map</button>
-            <button class="ghost-btn" id="word-goal-btn" type="button" title="Set daily word goal">Goal</button>
-            <button class="ghost-btn" id="voice-note" type="button" aria-pressed="false" title="Dictate into this note">Voice</button>
-            <button class="ghost-btn" id="pin-note" type="button" aria-pressed="false" title="Add to favorites">☆</button>
-            <button class="ghost-btn" id="lock-note-btn" type="button" title="Password-protect this note">🔒</button>
-            <button class="ghost-btn" id="share-note" type="button" title="Publish only this note with a public link">Share</button>
-            <button class="ghost-btn" id="study-note" type="button" title="Study flashcards from this note">Study</button>
-            <button class="ghost-btn" id="note-history" type="button">History</button>
-            <button class="ghost-btn" id="print-note" type="button" title="Print or save as PDF">PDF</button>
-            <button class="ghost-btn" id="draw-note" type="button" title="Add a drawing">Drawing</button>
-            <button class="ghost-btn" id="toggle-source" type="button" aria-pressed="false" title="Markdown source view">MD</button>
-            <details class="menu note-more" id="note-more" hidden>
-              <summary class="ghost-btn" aria-label="More note actions" title="More note actions">··· More</summary>
-              <div class="dropdown" id="note-more-actions"></div>
-            </details>
-          </div>
+            <div class="note-ribbon-band">
+              <div class="note-ribbon-group" id="ribbon-text" role="tabpanel" aria-labelledby="ribbon-tab-text">
+            <div id="editor-format-home" class="editor-format-home">
+              <div id="editor-format-controls" class="editor-format-controls"><div class="note-format-ribbon" aria-label="Text formatting">
+              <div class="ribbon-tool-group" role="group" aria-label="History"><div class="ribbon-tool-row">
+              <button id="note-undo" type="button" class="icon-btn" title="Undo (⌘Z)" aria-label="Undo" disabled>↶</button>
+              <button id="note-redo" type="button" class="icon-btn" title="Redo (⌘⇧Z)" aria-label="Redo" disabled>↷</button>
+              </div>
+              <span class="ribbon-group-caption">History</span></div><div class="ribbon-tool-group" role="group" aria-label="Font"><div class="ribbon-tool-row">
+              <select id="material-font" class="compact" aria-label="Font family" title="Font family" data-note-and-word>
+                                  <option value="">Font</option><option value="default">Default font</option>
+                                  <option value="Arial">Arial</option>
+                                  <option value="Calibri">Calibri</option>
+                                  <option value="Georgia">Georgia</option>
+                                  <option value="Times New Roman">Times New Roman</option>
+                                  <option value="Courier New">Courier New</option>
+                                  <option value="Verdana">Verdana</option>
+                                  <option value="Helvetica Neue">Helvetica Neue</option>
+                                  <option value="Avenir Next">Avenir Next</option>
+                                </select>
+              <select id="font-size-select" class="compact" title="Text size (selected text, or the text you type next)" aria-label="Text size">
+                                <option value="">Size</option>
+                                <option value="mixed" disabled>Mixed sizes</option>
+                                <option value="default">Default</option>
+                                <option value="8">8 pt</option>
+                                <option value="9">9 pt</option>
+                                <option value="10">10 pt</option>
+                                <option value="11">11 pt</option>
+                                <option value="12">12 pt</option>
+                                <option value="14">14 pt</option>
+                                <option value="16">16 pt</option>
+                                <option value="18">18 pt</option>
+                                <option value="20">20 pt</option>
+                                <option value="22">22 pt</option>
+                                <option value="24">24 pt</option>
+                                <option value="26">26 pt</option>
+                                <option value="28">28 pt</option>
+                                <option value="32">32 pt</option>
+                                <option value="36">36 pt</option>
+                                <option value="48">48 pt</option>
+                                <option value="72">72 pt</option>
+                              </select>
+              <button type="button" class="ribbon-icon" data-note-format="fontStep" data-value="1" title="Grow font" aria-label="Grow font">A↑</button>
+              <button type="button" class="ribbon-icon" data-note-format="fontStep" data-value="-1" title="Shrink font" aria-label="Shrink font">A↓</button>
+              <details class="material-menu ribbon-shared-menu"><summary class="icon-btn material-menu-toggle" title="Change case" aria-label="Change case">Aa<span class="material-caret"></span></summary><div class="material-popover ribbon-menu-actions"><button type="button" class="ribbon-icon" data-note-format="textCase" data-value="sentence" title="Sentence case" aria-label="Sentence case">Sentence case</button>
+              <button type="button" class="ribbon-icon" data-note-format="textCase" data-value="lower" title="Lowercase" aria-label="Lowercase">Lowercase</button>
+              <button type="button" class="ribbon-icon" data-note-format="textCase" data-value="upper" title="Uppercase" aria-label="Uppercase">Uppercase</button>
+              <button type="button" class="ribbon-icon" data-note-format="textCase" data-value="title" title="Capitalize each word" aria-label="Capitalize each word">Capitalize each word</button>
+              <button type="button" class="ribbon-icon" data-note-format="textCase" data-value="toggle" title="Toggle case" aria-label="Toggle case">Toggle case</button></div></details>
+              <button type="button" class="compact ribbon-icon" data-note-format="removeFormat" title="Clear formatting" aria-label="Clear formatting"><svg viewBox="0 0 24 24"><path d="m5 16 8-10 7 5-7 9H9zM9 12l7 5M13 20h8"/></svg></button>
+              </div>
+              <div class="ribbon-tool-row">
+              <button type="button" class="compact" data-note-format="bold" title="Bold" aria-label="Bold"><b>B</b></button>
+                                <button type="button" class="compact" data-note-format="italic" title="Italic" aria-label="Italic"><i>I</i></button>
+                                <button type="button" class="compact" data-note-format="underline" title="Underline" aria-label="Underline"><u>U</u></button>
+                                <button type="button" class="compact" data-note-format="strikeThrough" title="Strikethrough" aria-label="Strikethrough"><s>S</s></button>
+                                <button type="button" class="compact" data-note-and-word data-note-format="subscript" title="Subscript" aria-label="Subscript">x<sub>2</sub></button>
+                                <button type="button" class="compact" data-note-and-word data-note-format="superscript" title="Superscript" aria-label="Superscript">x<sup>2</sup></button>
+
+
+
+
+
+                                <button type="button" class="compact note-highlight" data-note-format="highlight" title="Highlight" aria-label="Highlight"><mark>A</mark></button>
+                                <details class="material-menu note-color-menu">
+                                  <summary class="icon-btn material-menu-toggle" title="Text color" aria-label="Text color">
+                                    <span aria-hidden="true" class="material-ink-icon">A</span><span class="material-caret" aria-hidden="true"></span>
+                                  </summary>
+                                  <div class="material-popover material-swatches text-color-swatches" aria-label="Text colors">
+                                    <div id="material-text-palette"></div>
+                                    <label class="material-custom-color">Custom color<input id="material-color" type="color" value="#202828" aria-label="Custom text color"></label>
+                                  </div>
+                                </details>
+                                <details class="material-menu ribbon-shared-menu" data-note-and-word>
+                                  <summary class="icon-btn material-menu-toggle" title="Highlight color" aria-label="Highlight color">
+                                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m10 15-1 3-4 1 1-4 3-1m0 0 8-9 3 3-8 9zM3 21h18"/></svg><span class="material-caret" aria-hidden="true"></span>
+                                  </summary>
+                                  <div class="material-popover material-swatches" aria-label="Highlight colors">
+                                    <button type="button" data-note-format="highlight" data-value="yellow" title="Yellow highlight" aria-label="Yellow highlight"></button>
+                                    <button type="button" data-note-format="highlight" data-value="green" title="Green highlight" aria-label="Green highlight"></button>
+                                    <button type="button" data-note-format="highlight" data-value="blue" title="Blue highlight" aria-label="Blue highlight"></button>
+                                    <button type="button" data-note-format="highlight" data-value="pink" title="Pink highlight" aria-label="Pink highlight"></button>
+                                    <button type="button" class="material-clear-marker" data-note-format="clearHighlight">Clear highlight</button>
+                                  </div>
+                                </details>
+              </div>
+              <span class="ribbon-group-caption">Font</span></div><div class="ribbon-tool-group" role="group" aria-label="Paragraph"><div class="ribbon-tool-row">
+              <div class="mm-numbered-split"><button type="button" class="compact ribbon-icon" data-note-format="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h1m-1 6h1m-1 6h1"/></svg></button><details class="material-menu ribbon-shared-menu" data-note-only><summary class="material-menu-toggle mm-list-chevron" title="Bullet styles" aria-label="Bullet styles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="material-popover ribbon-menu-actions mm-list-styles" aria-label="Bullet styles"><button type="button" data-note-format="noteBullet" data-value="disc">● Bullet</button><button type="button" data-note-format="noteBullet" data-value="circle">○ Circle</button><button type="button" data-note-format="noteBullet" data-value="square">■ Square</button></div></details></div>
+              <div class="mm-numbered-split">
+              <button type="button" class="compact ribbon-icon" data-note-format="insertOrderedList" title="Numbered list" aria-label="Numbered list"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="currentColor" stroke="none" font-size="7.4" font-family="Arial,sans-serif" font-weight="600"><text x="2" y="7">1</text><text x="2" y="14">2</text><text x="2" y="21">3</text></g><path d="M10 5h11M10 12h11M10 19h11"/></svg></button>
+              <details class="material-menu ribbon-shared-menu" data-note-only><summary class="material-menu-toggle mm-list-chevron" title="Numbering styles" aria-label="Numbering styles"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg></summary><div class="material-popover ribbon-menu-actions mm-list-styles" aria-label="Numbering styles">
+              <button type="button" data-note-format="noteList" data-value="1">1. 2. 3.</button><button type="button" data-note-format="noteList" data-value="a">a. b. c.</button><button type="button" data-note-format="noteList" data-value="A">A. B. C.</button><button type="button" data-note-format="noteList" data-value="i">i. ii. iii.</button><button type="button" data-note-format="noteList" data-value="I">I. II. III.</button>
+              </div></details></div>
+              <button type="button" class="ribbon-icon" data-note-format="wordList" data-value="outline" data-note-and-word title="Multilevel list" aria-label="Multilevel list"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h2m1 6h2m1 6h2M9 6h11m-8 6h8m-5 6h5"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordList" data-value="none" data-note-and-word title="Remove list" aria-label="Remove list"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M8 6h12M4 12h4m3 0h9M4 18h10"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordIndent" data-value="-1" data-note-and-word title="Decrease indent" aria-label="Decrease indent"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M10 10h10m-10 5h10M4 20h16m3-10-3 3 3 3"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordIndent" data-value="1" data-note-and-word title="Increase indent" aria-label="Increase indent"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M10 10h10m-10 5h10M4 20h16m0-10 3 3-3 3"/></svg></button>
+              <details class="material-menu ribbon-shared-menu" data-note-only><summary class="material-menu-toggle ribbon-icon" title="Sort selected paragraphs" aria-label="Sort selected paragraphs">A&#8595;Z</summary><div class="material-popover ribbon-menu-actions"><button type="button" data-note-format="noteSort" data-value="asc">Sort A to Z</button><button type="button" data-note-format="noteSort" data-value="desc">Sort Z to A</button></div></details><button type="button" class="ribbon-icon" data-note-format="wordMarks" data-word-tool title="Show formatting marks" aria-label="Show formatting marks" hidden>¶</button>
+              </div>
+              <div class="ribbon-tool-row">
+              <button type="button" class="ribbon-icon" data-note-format="wordAlign" data-value="left" data-note-and-word title="Align left" aria-label="Align left"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h10M4 15h16M4 20h10"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordAlign" data-value="center" data-note-and-word title="Align center" aria-label="Align center"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M7 10h10M4 15h16M7 20h10"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordAlign" data-value="right" data-note-and-word title="Align right" aria-label="Align right"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M10 10h10M4 15h16M10 20h10"/></svg></button>
+              <button type="button" class="ribbon-icon" data-note-format="wordAlign" data-value="justify" data-note-and-word title="Justify" aria-label="Justify"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16M4 10h16M4 15h16M4 20h16"/></svg></button>
+              <details class="material-menu ribbon-shared-menu" data-note-and-word>
+                                  <summary class="icon-btn material-menu-toggle ribbon-icon" title="Paragraph spacing and indents" aria-label="Paragraph spacing and indents"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16m-14 4h12"/></svg><span class="material-caret"></span></summary>
+                                  <div class="material-popover paragraph-options">
+                                    <label>Line spacing <select data-word-paragraph="line"><option value="">Keep</option><option value="1">Single</option><option value="1.15">1.15</option><option value="1.5">1.5</option><option value="2">Double</option><option value="3">Triple</option></select></label>
+                                    <label>Before (pt) <input type="number" data-word-paragraph="before" min="0" max="144"></label>
+                                    <label>After (pt) <input type="number" data-word-paragraph="after" min="0" max="144"></label>
+                                    <label>Left indent (pt) <input type="number" data-word-paragraph="left" min="0" max="144"></label>
+                                    <label>Right indent (pt) <input type="number" data-word-paragraph="right" min="0" max="144"></label>
+                                    <label>Page break before <select data-word-paragraph="pageBreak"><option value="">Keep</option><option value="1">Add</option><option value="0">Remove</option></select></label>
+                                    <label>First line (+) / hanging (−) <input type="number" data-word-paragraph="first" min="-144" max="144"></label>
+                                    <label>Keep with next <select data-word-paragraph="keepNext"><option value="">Keep</option><option value="1">On</option><option value="0">Off</option></select></label>
+                                    <label>Keep lines together <select data-word-paragraph="keepLines"><option value="">Keep</option><option value="1">On</option><option value="0">Off</option></select></label>
+                                    <label>Widow / orphan control <select data-word-paragraph="widowControl"><option value="">Keep</option><option value="1">On</option><option value="0">Off</option></select></label>
+                                    <button type="button" data-note-format="wordParagraph">Apply to selection</button>
+                                  </div>
+                                </details>
+              <details class="material-menu ribbon-shared-menu" data-note-and-word><summary class="icon-btn material-menu-toggle" title="Paragraph shading" aria-label="Paragraph shading"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 12 8-8 8 8-8 8zm15-1 3 5v2a2 2 0 0 1-4 0"/></svg><span class="material-caret"></span></summary><div class="material-popover ribbon-menu-actions"><button type="button" class="ribbon-icon" data-note-format="wordShading" data-value="#fef3c7" title="Pale yellow" aria-label="Pale yellow">Pale yellow</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordShading" data-value="#dbeafe" title="Pale blue" aria-label="Pale blue">Pale blue</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordShading" data-value="#dcfce7" title="Pale green" aria-label="Pale green">Pale green</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordShading" data-value="#e2e8f0" title="Gray" aria-label="Gray">Gray</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordShading" data-value="none" title="No shading" aria-label="No shading">No shading</button></div></details>
+              <details class="material-menu ribbon-shared-menu" data-note-and-word><summary class="icon-btn material-menu-toggle" title="Paragraph borders" aria-label="Paragraph borders"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 12h16"/></svg><span class="material-caret"></span></summary><div class="material-popover ribbon-menu-actions"><button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="bottom" title="Bottom border" aria-label="Bottom border">Bottom border</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="top" title="Top border" aria-label="Top border">Top border</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="left" title="Left border" aria-label="Left border">Left border</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="right" title="Right border" aria-label="Right border">Right border</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="box" title="Outside borders" aria-label="Outside borders">Outside borders</button>
+              <button type="button" class="ribbon-icon" data-note-format="wordBorder" data-value="none" title="No border" aria-label="No border">No border</button></div></details>
+              </div>
+              <span class="ribbon-group-caption">Paragraph</span></div><div class="ribbon-tool-group" role="group" aria-label="Styles"><div class="ribbon-tool-row">
+              <details class="material-menu">
+                                  <summary class="icon-btn material-menu-toggle" title="Text styles" aria-label="Text styles">
+                                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 18 5-12 5 12m-8-4h6m7-7v6m-3-3h6m-4 7h3"/></svg><span class="material-caret" aria-hidden="true"></span>
+                                  </summary>
+                                  <div class="material-popover material-presets">
+                                    <button type="button" class="material-preset-heading" data-note-format="headingStyle">Heading</button>
+                                    <button type="button" data-note-format="bodyStyle">Body</button>
+                                    <div id="material-saved-styles"></div>
+                                    <label for="material-style-name">New style</label>
+                                    <div class="material-style-form">
+                                      <input id="material-style-name" maxlength="60" autocomplete="off" placeholder="Style name">
+                                      <button type="button" data-note-format="copyStyle" title="Save selected style" aria-label="Save selected style">+</button>
+                                    </div>
+                                  </div>
+                                </details>
+              <span id="material-style-status" class="sr-only" role="status"></span>
+              </div>
+              <span class="ribbon-group-caption">Styles</span></div><div class="ribbon-tool-group" role="group" aria-label="Editing"><div class="ribbon-tool-row">
+              <button type="button" class="compact ribbon-icon" data-note-format="findText" title="Find (Cmd/Ctrl+F)" aria-label="Find in document"><svg viewBox="0 0 24 24"><path d="M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-1 5 5 5"/></svg></button>
+              <button type="button" id="open-calculator" class="compact ribbon-icon" data-note-only title="Calculator" aria-label="Calculator" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M8 6h8M8 11h2m4 0h2m-8 4h2m4 0h2m-8 4h2m4 0h2"/></svg></button>
+              </div>
+              <span class="ribbon-group-caption">Editing</span></div>
+              </div></div>
+            </div>
+              </div>
+              <div class="note-ribbon-group" id="ribbon-insert" role="tabpanel" aria-labelledby="ribbon-tab-insert" hidden>
+                <details class="material-menu ribbon-shared-menu" data-note-only><summary class="material-menu-toggle ribbon-icon" aria-label="Insert table" title="Insert table"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 9h18M3 14h18M9 4v16M15 4v16"/></svg>Table<span class="material-caret"></span></summary><div class="material-popover paragraph-options"><label>Rows <input id="note-table-rows" type="number" value="3" min="2" max="12" required></label><label>Columns <input id="note-table-cols" type="number" value="3" min="2" max="12" required></label><button type="button" data-note-format="noteTable">Insert table</button></div></details>
+                <button id="ribbon-attach" type="button" class="ribbon-icon" aria-label="Pictures and files" title="Pictures and files"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1"/><circle cx="9" cy="9" r="1.5"/><path d="m3 17 6-5 4 4 4-5 4 5"/></svg>Pictures / files</button>
+                <button id="note-attachments" type="button" class="ghost-btn" aria-controls="files">Attachments</button>
+                <button id="note-mind-new" type="button" class="ghost-btn">Mind map</button>
+              </div>
+              <div class="note-ribbon-group" id="ribbon-draw" role="tabpanel" aria-labelledby="ribbon-tab-draw" hidden>
+                <button id="ribbon-drawing" type="button" class="ribbon-icon" aria-label="Note drawing" title="Note drawing"><svg viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1L20 7l-4-4L4 15zM12 20h8"/></svg></button>
+              </div>
+              <div class="note-ribbon-group mm-icon-ribbon" id="ribbon-layout" role="tabpanel" aria-labelledby="ribbon-tab-layout" hidden>
+<div class="mm-ribbon-cluster" role="group" aria-label="Page setup"><div class="mm-ribbon-controls"><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-print-setting="margin" title="Page margins (print settings)" aria-label="Page margins (print settings)"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="2.5" width="16" height="19" rx="1"/><path class="accent-stroke" d="M8 3v18M16 3v18M4 7h16M4 17h16"/></svg><span>Margins</span></button><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-print-setting="orientation" title="Page orientation (print settings)" aria-label="Page orientation (print settings)"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 3h10v15H4zM10 10h11v11H10z"/><path class="accent-stroke" d="m16 3 4 4-4 4M20 7h-5"/></svg><span>Orientation</span></button><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-print-setting="paper" title="Paper size (print settings)" aria-label="Paper size (print settings)"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="6" y="4" width="14" height="17" rx="1"/><path class="accent-stroke" d="M3 4v17M1 4h4M1 21h4M6 1h14M6 0v3M20 0v3"/></svg><span>Size</span></button></div><span class="mm-ribbon-caption" aria-hidden="true">Page setup</span></div><div class="mm-ribbon-cluster" role="group" aria-label="Paragraph"><div class="mm-ribbon-controls"><details class="material-menu ribbon-shared-menu mm-ribbon-dropdown" data-note-and-word><summary class="mm-ribbon-tool material-menu-toggle" aria-label="Paragraph indents and spacing" title="Paragraph indents, spacing and page breaks"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4h7M16 4v16M12 4v16M12 4H9a4 4 0 0 0 0 8h3"/><path class="accent-stroke" d="M3 5v14m-2-2 2 2 2-2m-4-10 2-2 2 2"/></svg><span>Paragraph <span aria-hidden="true">⌄</span></span></summary><div class="material-popover paragraph-options"><label>Left indent (pt)<input type="number" data-word-paragraph="left" min="0" max="144" placeholder="Keep"></label><label>Right indent (pt)<input type="number" data-word-paragraph="right" min="0" max="144" placeholder="Keep"></label><label>Before (pt)<input type="number" data-word-paragraph="before" min="0" max="144" placeholder="Keep"></label><label>After (pt)<input type="number" data-word-paragraph="after" min="0" max="144" placeholder="Keep"></label><label>Line spacing<select data-word-paragraph="line"><option value="">Keep</option><option value="1">Single</option><option value="1.15">1.15</option><option value="1.5">1.5</option><option value="2">Double</option><option value="3">Triple</option></select></label><label>Page break before<select data-word-paragraph="pageBreak"><option value="">Keep</option><option value="1">Add</option><option value="0">Remove</option></select></label><button type="button" data-note-format="wordParagraph">Apply to paragraph</button></div></details><details class="material-menu ribbon-shared-menu mm-ribbon-dropdown" data-note-and-word><summary class="mm-ribbon-tool material-menu-toggle" aria-label="Page breaks" title="Page break before selected paragraph"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 3h14v7H5zM5 14h14v7H5z"/><path class="accent-stroke" d="M2 12h20" stroke-dasharray="2 2"/></svg><span>Breaks <span aria-hidden="true">⌄</span></span></summary><div class="material-popover paragraph-options"><label>Page break before<select data-word-paragraph="pageBreak"><option value="1">Add</option><option value="0">Remove</option></select></label><button type="button" data-note-format="wordParagraph">Apply</button></div></details><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-view-toggle="hyphenation" aria-pressed="false" title="Automatic hyphenation in note view" aria-label="Automatic hyphenation in note view"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m3 10 4-7 4 7M5 7h4M12 8h5M13 21v-8m0 4c5-4 8 4 3 4zM5 15h5"/></svg><span>Hyphenation</span></button></div><span class="mm-ribbon-caption" aria-hidden="true">Paragraph</span></div><div class="mm-ribbon-cluster" role="group" aria-label="Workspace"><div class="mm-ribbon-controls"><button type="button" class="mm-ribbon-tool" id="ribbon-width" aria-pressed="false" title="Full note width" aria-label="Full note width"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 4v16m18-16v16"/><path class="accent-stroke" d="M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3"/></svg><span>Page width</span></button></div><span class="mm-ribbon-caption" aria-hidden="true">Workspace</span></div>
+              </div>
+              <div class="note-ribbon-group" id="ribbon-review" role="tabpanel" aria-labelledby="ribbon-tab-review" hidden>
+                <button id="ribbon-history" type="button" class="ribbon-icon" aria-label="Note history" title="Note history"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6m2-3v5l3 2"/></svg></button>
+              </div>
+              <div class="note-ribbon-group mm-icon-ribbon" id="ribbon-view" role="tabpanel" aria-labelledby="ribbon-tab-view" hidden>
+<div class="mm-ribbon-cluster" role="group" aria-label="View"><div class="mm-ribbon-controls"><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-view-toggle="ruler" aria-pressed="false" title="Ruler" aria-label="Ruler"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2" y="7" width="20" height="10" rx="1"/><path class="accent-stroke" d="M6 7v5m4-5v3m4-3v5m4-5v3"/></svg><span>Ruler</span></button><button type="button" class="mm-ribbon-tool" data-note-view-only data-note-view-toggle="grid" aria-pressed="false" title="Gridlines" aria-label="Gridlines"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="1"/><path class="accent-stroke" d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg><span>Gridlines</span></button><button type="button" class="mm-ribbon-tool" data-note-view-only id="note-view-outline" aria-expanded="false" title="Navigation pane" aria-label="Navigation pane"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M10 3v18M13 7h5M13 11h5M13 15h5"/><path class="accent-stroke" d="M5 7h3M5 11h3M5 15h3"/></svg><span>Navigation</span></button><button type="button" class="mm-ribbon-tool" id="ribbon-focus" title="Focus on note" aria-label="Focus on note"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><rect class="accent-stroke" x="8" y="7" width="8" height="10" rx="1"/></svg><span>Focus</span></button></div><span class="mm-ribbon-caption" aria-hidden="true">View</span></div><div class="mm-ribbon-cluster" role="group" aria-label="Zoom"><div class="mm-ribbon-controls"><label data-note-view-only class="note-view-zoom mm-zoom-tool"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/><path class="accent-stroke" d="M7 10h6M10 7v6"/></svg><span>Zoom</span><select id="note-view-zoom" aria-label="Note zoom"><option value="0.75">75%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select></label></div><span class="mm-ribbon-caption" aria-hidden="true">Zoom</span></div><div class="mm-ribbon-cluster" role="group" aria-label="Print"><div class="mm-ribbon-controls"><button type="button" class="mm-ribbon-tool" id="ribbon-print" title="Print preview (Cmd/Ctrl+P)" aria-label="Print preview (Cmd/Ctrl+P)"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6z"/><path class="accent-stroke" d="M16 12h2"/></svg><span>Print preview</span></button></div><span class="mm-ribbon-caption" aria-hidden="true">Print</span></div>
+                <div class="mm-note-export-tools">
+                <button id="ribbon-source" type="button" aria-pressed="false">Markdown</button>
+                <button id="ribbon-export-word" type="button">Export DOCX</button>
+                <button id="ribbon-export-pdf" type="button">Export PDF</button>
+                </div>
+              </div>
+              <div id="note-document-tools"></div>
+            </div>
+          </section>
         </header>
         <div class="reading-progress" aria-hidden="true"><div id="reading-progress-fill" class="reading-progress-fill"></div></div>
 
         <div class="note-page">
-          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt=""></div>
+          <div id="note-cover" class="note-cover" hidden><img id="note-cover-image" alt="" width="881" height="216"></div>
           <div class="note-canvas">
             <div class="page-top-actions">
               <button type="button" id="cycle-cover" class="ghost-btn" aria-haspopup="dialog">Cover &amp; icon</button>
@@ -384,15 +586,16 @@
               </section>
             </div>
 
-            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
-              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
-              <div id="inline-file-list"></div>
-            </section>
             <!-- Rich block editor -->
             <div id="notion-editor" class="notion-editor"></div>
 
             <!-- Optional Raw Markdown Source Mode (only when user clicks MD) -->
             <textarea id="body" class="source-textarea" maxlength="200000" hidden spellcheck="false"></textarea>
+            <div id="note-legacy-documents" class="note-legacy-documents" hidden></div>
+            <section id="note-inline-files" class="note-inline-files" aria-label="Files in this note" hidden>
+              <header><strong>Files in this note</strong><span id="inline-file-count"></span></header>
+              <div id="inline-file-list"></div>
+            </section>
           </div>
         </div>
       </article>
@@ -414,10 +617,13 @@
             <button id="viewer-draw-edit" type="button" class="ghost-btn" hidden>Edit</button>
             <button id="viewer-draw-delete" type="button" class="ghost-btn danger" hidden>Delete</button>
             <button id="viewer-download" type="button" class="ghost-btn">Download</button>
+            <button id="viewer-print" type="button" class="ghost-btn" hidden>Print…</button>
             <button id="viewer-close" type="button" class="icon-btn" aria-label="Close">×</button>
           </div>
         </header>
         <p id="viewer-drawing-error" class="viewer-drawing-error error" role="alert" hidden></p>
+        <div id="editor-format-file" class="editor-format-file"></div>
+        <div class="viewer-tools" id="viewer-edit-tools"></div>
         <div class="viewer-tools" id="viewer-tools"></div>
         <div class="viewer-content" id="viewer-content" aria-live="polite"></div>
       </section>
@@ -481,12 +687,6 @@
     <!-- Precision Inline Selection Bubble Toolbar (appears ONLY after mouse release) -->
     <div id="bubble-bar" class="bubble-bar" hidden>
       <button type="button" data-cmd="ai" data-i18n="ai-select" title="AI actions for selected text">AI</button>
-      <button type="button" data-cmd="bold" title="Bold (⌘B)"><strong>B</strong></button>
-      <button type="button" data-cmd="italic" title="Italic (⌘I)"><em>I</em></button>
-      <button type="button" data-cmd="underline" title="Underline"><u>U</u></button>
-      <button type="button" data-cmd="strike" title="Strikethrough"><s>S</s></button>
-      <button type="button" data-cmd="code" title="Make a code block">&lt;/&gt;</button>
-      <button type="button" data-cmd="inline-code" class="bubble-inline-code" title="Inline code (⌘E)">`</button>
       <span class="bubble-sep"></span>
       <button type="button" data-cmd="mark" class="hl-dot hl-yellow" title="Yellow highlight (⌘⇧H)"></button>
       <button type="button" data-cmd="mark-green" class="hl-dot hl-green" title="Green highlight"></button>
@@ -496,15 +696,25 @@
       <button type="button" data-cmd="link" title="Add external link">URL</button>
       <button type="button" data-cmd="wiki" title="Link to a note">[[</button>
       <span class="bubble-sep"></span>
-
-      <select class="bubble-block-pick" title="Change block type" aria-label="Block type">
+      <button type="button" data-cmd="todo" title="Convert selected paragraphs to a checklist" aria-label="To-do list"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="17" height="17" rx="3"/><path d="m7 12 4 4 6-7"/></svg><span>To-do</span></button><select class="bubble-block-pick" title="Change block type" aria-label="Block type">
         <option value="">Block ▾</option>
         <option value="p">Plain text</option>
         <option value="h1">Heading 1</option>
         <option value="h2">Heading 2</option>
         <option value="h3">Heading 3</option>
         <option value="blockquote">Quote</option>
+        <option value="todo">To-do list</option>
+        <option value="ul">Bulleted list</option>
+        <option value="ol">Numbered list</option>
+        <option value="callout">Callout</option>
+        <option value="toggle">Collapsible block</option>
+        <option value="code">Code block</option>
+        <option value="table">Table</option>
+        <option value="hr">Divider</option>
+        <optgroup label="Study and planning"><option value="flashcard">Flashcard</option><option value="study">Flashcard study</option><option value="calendar">Calendar date</option><option value="roadmap">Roadmap</option><option value="database">Database</option><option value="tasks">Vault tasks</option><option value="timer">Focus timer</option></optgroup>
+        <optgroup label="Visual and media"><option value="mindmap">Mind map</option><option value="drawing">Drawing</option><option value="attachment">Image or file</option><option value="math">Equation</option><option value="flowchart">Flowchart</option></optgroup>
       </select>
+      <span class="bubble-selection-info" aria-live="off" aria-label="Selected text formatting"></span>
     </div>
 
     <!-- Focus Timer Dialog -->
@@ -736,6 +946,7 @@
         <p id="create-context" hidden></p>
         <label for="new-title">Title</label>
         <input id="new-title" maxlength="120" required>
+        <label for="new-note-folder">Folder</label><select id="new-note-folder" aria-label="Note folder"><option value="">Notes (root)</option></select>
         <p id="create-error" class="error" role="alert" hidden></p>
         <div class="dialog-actions">
           <button id="cancel-create" type="button" class="ghost-btn">Cancel</button>
@@ -744,10 +955,23 @@
       </form>
     </dialog>
 
+    <dialog id="folder-dialog" aria-labelledby="folder-heading">
+      <form id="folder-form">
+        <div class="dialog-head"><h2 id="folder-heading">Folder</h2><button type="button" id="folder-close" class="icon-btn" aria-label="Close folder actions">×</button></div>
+        <p id="folder-location" class="plan-meta"></p>
+        <div id="folder-actions" class="folder-dialog-actions"><button type="button" id="folder-new-note">New note in this folder</button><button type="button" id="folder-new-child">New subfolder</button><button type="button" id="folder-rename">Rename folder</button><button type="button" id="folder-delete" class="danger">Delete folder</button></div>
+        <div id="folder-name-fields" hidden><label for="folder-name">Folder name</label><input id="folder-name" maxlength="120" spellcheck="false" autocomplete="off"></div>
+        <p id="folder-delete-summary" class="plan-meta" role="status" hidden></p>
+        <p id="folder-error" class="error" role="alert" hidden></p>
+        <div class="dialog-actions"><button type="button" id="folder-cancel" class="ghost-btn">Close</button><button type="submit" id="folder-submit" class="primary" hidden>Save</button></div>
+      </form>
+    </dialog>
+
     <dialog id="draw-dialog" aria-labelledby="draw-heading">
       <form id="draw-form">
         <h2 id="draw-heading">Drawing</h2>
         <div class="draw-tools">
+          <div class="draw-pen-palette" role="group" aria-label="Pen presets"><button type="button" data-draw-pen="#202020" data-size="3" title="Black fine pen" aria-label="Black fine pen"><svg viewBox="0 0 24 44" aria-hidden="true" focusable="false"><rect x="5" y="2" width="14" height="29" rx="2.5" fill="#202020" stroke="#9ba9ba" stroke-width=".8"/><path d="M8 5v21" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/><path d="M5 27h14v5H5z" fill="#273548" stroke="#97a6ba" stroke-width=".6"/><path d="M7 31h10l-5 10z" fill="#cbd5e1" stroke="#64748b" stroke-width=".7"/><path d="m10.4 38 1.6 3 1.6-3z" fill="#202020"/></svg></button><button type="button" data-draw-pen="#dc2626" data-size="4" title="Red pen" aria-label="Red pen"><svg viewBox="0 0 24 44" aria-hidden="true" focusable="false"><rect x="5" y="2" width="14" height="29" rx="2.5" fill="#dc2626" stroke="#9ba9ba" stroke-width=".8"/><path d="M8 5v21" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/><path d="M5 27h14v5H5z" fill="#273548" stroke="#97a6ba" stroke-width=".6"/><path d="M7 31h10l-5 10z" fill="#cbd5e1" stroke="#64748b" stroke-width=".7"/><path d="m10.4 38 1.6 3 1.6-3z" fill="#dc2626"/></svg></button><button type="button" data-draw-pen="#2563eb" data-size="5" title="Blue pen" aria-label="Blue pen"><svg viewBox="0 0 24 44" aria-hidden="true" focusable="false"><rect x="5" y="2" width="14" height="29" rx="2.5" fill="#2563eb" stroke="#9ba9ba" stroke-width=".8"/><path d="M8 5v21" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/><path d="M5 27h14v5H5z" fill="#273548" stroke="#97a6ba" stroke-width=".6"/><path d="M7 31h10l-5 10z" fill="#cbd5e1" stroke="#64748b" stroke-width=".7"/><path d="m10.4 38 1.6 3 1.6-3z" fill="#2563eb"/></svg></button><button type="button" data-draw-pen="#6b7280" data-size="9" title="Gray broad pen" aria-label="Gray broad pen"><svg viewBox="0 0 24 44" aria-hidden="true" focusable="false"><rect x="5" y="2" width="14" height="29" rx="2.5" fill="#6b7280" stroke="#9ba9ba" stroke-width=".8"/><path d="M8 5v21" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/><path d="M5 27h14v5H5z" fill="#273548" stroke="#97a6ba" stroke-width=".6"/><path d="M6 32h12v7H6z" fill="#6b7280" stroke="#b7c3d1" stroke-width=".7"/><path d="m6 39 12-4v4z" fill="#d6dbe3"/></svg></button><button type="button" data-draw-pen="#facc15" data-size="20" title="Yellow broad pen" aria-label="Yellow broad pen"><svg viewBox="0 0 24 44" aria-hidden="true" focusable="false"><rect x="5" y="2" width="14" height="29" rx="2.5" fill="#facc15" stroke="#9ba9ba" stroke-width=".8"/><path d="M8 5v21" stroke="#ffffff" stroke-opacity=".35" stroke-width="1.5" stroke-linecap="round"/><path d="M5 27h14v5H5z" fill="#273548" stroke="#97a6ba" stroke-width=".6"/><path d="M6 32h12v7H6z" fill="#facc15" stroke="#b7c3d1" stroke-width=".7"/><path d="m6 39 12-4v4z" fill="#d6dbe3"/></svg></button></div>
           <label>Color <input type="color" id="draw-color" value="#1c1c1c"></label>
           <div class="draw-width">
             <label for="draw-size">Stroke width <output id="draw-size-value" for="draw-size">4</output></label>
@@ -758,17 +982,42 @@
             </div>
           </div>
           <label>Tool <select id="draw-shape">
-            <option>Pen</option><option>Line</option><option>Rectangle</option><option>Square</option>
-            <option>Circle</option><option>Ellipse</option><option>Triangle</option><option>Diamond</option>
-            <option>Pentagon</option><option>Hexagon</option><option>Cube</option>
+            <optgroup label="Ink and labels"><option>Pen</option><option>Text</option></optgroup>
+            <optgroup label="Lines and measurements"><option>Line</option><option>Arrow</option><option>Double arrow</option><option>Dimension</option><option>Angle</option><option>Axes</option><option>Arc</option></optgroup>
+            <optgroup label="Plane geometry"><option>Rectangle</option><option>Square</option><option>Circle</option><option>Ellipse</option><option>Triangle</option><option>Right triangle</option><option>Diamond</option><option>Trapezoid</option><option>Parallelogram</option><option>Pentagon</option><option>Hexagon</option><option>Octagon</option><option>Star</option></optgroup>
+            <optgroup label="3D projections"><option>Cube</option><option>Cuboid</option><option>Cylinder</option><option>Cone</option></optgroup>
+            <optgroup label="Symbols"><option>Check mark</option><option>Cross</option></optgroup>
           </select></label>
           <label><input type="checkbox" id="draw-snap" checked> Snap on hold</label>
-          <button id="draw-eraser" type="button" aria-pressed="false" class="ghost-btn">Eraser</button>
+          <button id="draw-select" type="button" class="ghost-btn" aria-pressed="false" title="Select and move a stroke">Select</button>
+          <button id="draw-duplicate" type="button" class="ghost-btn" disabled>Duplicate</button>
+          <button id="draw-rotate" type="button" class="ghost-btn" disabled>Rotate 90°</button>
+          <button id="draw-style-stroke" type="button" class="ghost-btn" disabled>Apply pen style</button>
+          <button id="draw-delete-stroke" type="button" class="ghost-btn" disabled>Delete layer</button>
+          <button id="draw-grid" type="button" class="ghost-btn" aria-pressed="false">Grid</button>
+          <button id="draw-eraser" type="button" aria-pressed="false" class="ghost-btn">Object eraser</button>
           <div class="draw-history" role="group" aria-label="Drawing history">
             <button id="draw-undo" type="button" class="icon-btn" title="Undo (Ctrl/⌘ Z)" aria-label="Undo">↶</button>
             <button id="draw-redo" type="button" class="icon-btn" title="Redo (Ctrl/⌘ Shift Z)" aria-label="Redo">↷</button>
           </div>
           <button id="draw-clear" type="button" disabled class="ghost-btn">Clear</button>
+        </div>
+        <div class="draw-advanced">
+          <details><summary>Precision &amp; style</summary><div class="draw-controls-row">
+            <label><input id="draw-grid-snap" type="checkbox"> Snap to grid</label>
+            <label>Grid <select id="draw-grid-step"><option value="12">12 px</option><option value="24" selected>24 px</option><option value="48">48 px</option><option value="60">60 px</option></select></label>
+            <label><input id="draw-angle-snap" type="checkbox"> 15° angle snap</label>
+            <label><input id="draw-point-snap" type="checkbox"> Snap to vertices</label>
+            <label>Line <select id="draw-dash"><option value="solid">Solid</option><option value="dash">Dashed</option><option value="dot">Dotted</option></select></label>
+            <label><input id="draw-fill-on" type="checkbox"> Fill</label><input aria-label="Fill color" id="draw-fill-color" type="color" value="#bfdbfe">
+            <label>Units/px <input id="draw-scale" type="number" min="0.000001" max="1000000" step="any" value="1"></label>
+            <label>Unit <select id="draw-unit"><option>px</option><option>mm</option><option>cm</option><option>m</option><option>in</option><option>ft</option></select></label>
+          </div></details>
+          <details><summary>Text label</summary><div class="draw-controls-row"><label class="draw-text-label">Text <textarea id="draw-label" rows="2" maxlength="400" placeholder="F = ma, labels, dimensions…"></textarea></label><label>Size <input id="draw-font-size" type="number" min="8" max="96" value="24"></label><button type="button" id="draw-apply-text">Update selected text</button></div></details>
+          <details><summary>Layers &amp; geometry</summary><div class="draw-controls-row"><label>Layer <select id="draw-layers"><option value="-1">Select a layer</option></select></label><button type="button" id="draw-front">To front</button><button type="button" id="draw-forward">Forward</button><button type="button" id="draw-backward">Backward</button><button type="button" id="draw-back">To back</button></div>
+          <div class="draw-controls-row draw-geometry"><label>X <input id="draw-x" type="number" step="any"></label><label>Y <input id="draw-y" type="number" step="any"></label><label>W <input id="draw-width" type="number" step="any"></label><label>H <input id="draw-height" type="number" step="any"></label><label>Rotate ° <input id="draw-rotation" type="number" step="any" value="0"></label><label><input id="draw-lock-aspect" type="checkbox" checked> Lock ratio</label><button type="button" id="draw-apply-geometry">Apply geometry</button></div>
+          <div class="draw-controls-row" aria-label="Align to paper"><span>Align to paper</span><button type="button" id="draw-align-left">Left</button><button type="button" id="draw-align-center">Center</button><button type="button" id="draw-align-right">Right</button><button type="button" id="draw-align-top">Top</button><button type="button" id="draw-align-middle">Middle</button><button type="button" id="draw-align-bottom">Bottom</button></div></details>
+          <output id="draw-measure" aria-live="polite" class="draw-measure"></output>
         </div>
         <canvas id="draw-surface" width="1200" height="720" aria-label="Drawing surface"></canvas>
         <p id="draw-hint" class="draw-hint" aria-live="polite">Draw a shape in one stroke and hold at the end.</p>
@@ -787,12 +1036,23 @@
         <label><input id="agent-proposals" type="checkbox"> Propose edits</label>
         <button type="button" id="agent-refresh">Refresh proposals</button>
       </div>
-      <p class="plan-meta">While enabled, this key grants read access to your unlocked vault. Every edit proposal needs your approval. Locking the vault revokes the key.</p>
+      <p class="plan-meta">Agents can recall approved facts and open linked notes while the vault is unlocked. You approve new facts and note changes.</p>
       <p id="agent-review-status" role="status"></p>
       <div id="agent-review"></div>
+      <details id="memory-bank-panel">
+        <summary>Shared memory</summary>
+        <form id="memory-fact-form"><label>New fact <input id="memory-fact" required maxlength="600"></label>
+          <button type="submit">Save fact</button>
+        </form>
+        <label>Recall <input id="memory-recall" type="search" maxlength="400" placeholder="Find a fact"></label>
+        <ul id="memory-results" class="compact-list"></ul>
+        <p id="memory-brief-heading" hidden></p>
+        <ul id="memory-brief" class="compact-list" hidden></ul>
+      </details>
       <details id="agent-credentials" hidden>
         <summary>Connection</summary>
         <p><label>Address <input id="agent-url" readonly></label></p>
+        <p id="agent-private-address" hidden><label>Private MCP <input id="agent-private-url" readonly></label></p>
         <p><label>Key <input id="agent-key" type="password" readonly></label>
         <button id="agent-key-show" type="button">Show key</button>
         <button id="agent-rotate" type="button">Rotate key</button></p>
@@ -800,6 +1060,18 @@
         <details><summary>MCP settings</summary><pre id="agent-mcp-snippet"></pre></details>
       </details>
       <div class="dialog-actions"><button type="button" id="agent-close">Close</button></div>
+    </dialog>
+    <dialog id="calculator-dialog" aria-labelledby="calc-heading">
+      <header class="calc-dialog-header"><div><h2 id="calc-heading">Calculator</h2><p class="calc-subtitle">Scientific, algebra &amp; geometry · Offline</p></div><button id="calc-close" type="button" class="icon-btn" aria-label="Close calculator">×</button></header>
+      <form id="calc-form" autocomplete="off">
+        <div class="calc-top"><div class="calc-tabs" role="group" aria-label="Calculator mode"><button type="button" data-calc-mode="scientific" aria-pressed="true">Scientific</button><button type="button" data-calc-mode="tools" aria-pressed="false">Algebra &amp; geometry</button></div>
+          <label>Angle <select id="calc-angle"><option value="deg">DEG</option><option value="rad">RAD</option></select></label><label>Digits <select id="calc-precision"><option value="14">14</option><option value="10">10</option><option value="6">6</option><option value="16">16</option></select></label></div>
+        <div class="calc-display"><label for="calc-expression" class="sr-only">Expression</label><input id="calc-expression" type="text" maxlength="600" spellcheck="false" placeholder="0" inputmode="text"><pre id="calc-output" tabindex="0" aria-live="polite" aria-label="Calculation result"></pre></div><section id="calc-scientific"><div class="calc-keys"><button type="button" data-calc-key="sqrt(" aria-label="Square root">√</button><button type="button" class="calc-digit" data-calc-key="7" aria-label="7">7</button><button type="button" class="calc-digit" data-calc-key="8" aria-label="8">8</button><button type="button" class="calc-digit" data-calc-key="9" aria-label="9">9</button><button type="button" data-calc-key="/" aria-label="÷">÷</button><button type="button" data-calc-key="^" aria-label="Power">xʸ</button><button type="button" class="calc-digit" data-calc-key="4" aria-label="4">4</button><button type="button" class="calc-digit" data-calc-key="5" aria-label="5">5</button><button type="button" class="calc-digit" data-calc-key="6" aria-label="6">6</button><button type="button" data-calc-key="*" aria-label="×">×</button><button type="button" data-calc-key="(" aria-label="(">(</button><button type="button" class="calc-digit" data-calc-key="1" aria-label="1">1</button><button type="button" class="calc-digit" data-calc-key="2" aria-label="2">2</button><button type="button" class="calc-digit" data-calc-key="3" aria-label="3">3</button><button type="button" data-calc-key="-" aria-label="-">-</button><button type="button" data-calc-key=")" aria-label=")">)</button><button type="button" data-calc-key="." aria-label=".">.</button><button type="button" class="calc-digit" data-calc-key="0" aria-label="0">0</button><button type="button" data-calc-key="pi" aria-label="π">π</button><button type="button" data-calc-key="+" aria-label="+">+</button><button type="button" data-calc-key="Ans" aria-label="Ans">Ans</button><button type="button" data-calc-key="%" aria-label="%">%</button><button type="button" data-calc-key="!" aria-label="!">!</button><button type="button" data-calc-key="back" aria-label="Backspace">⌫</button><button type="button" data-calc-key="clear" aria-label="Clear">AC</button><button type="button" data-calc-key="," aria-label="Comma">,</button><button type="button" data-calc-key="e" aria-label="Euler number">e</button><button type="button" data-calc-key="tau" aria-label="Tau">τ</button><button type="button" data-calc-key="1/" aria-label="Reciprocal">1/x</button><button type="button" data-calc-key="^2" aria-label="Square">x²</button></div><div id="calc-scientific-submit"></div><details class="calc-advanced"><summary>Scientific functions</summary><div id="calc-key-tabs" class="calc-key-tabs" role="group" aria-label="Keypad functions"></div><div id="calc-extra-keys" class="calc-extra-keys"></div><p id="calc-key-hint" class="plan-meta" aria-live="polite"></p><select id="calc-function" hidden aria-label="Insert function"><option value="">Choose a function…</option></select></details><details class="calc-help"><summary>Quick examples</summary><div class="calc-examples"><button type="button" data-calc-example="sin(30)" data-calc-example-angle="deg">sin(30) = 0.5 (DEG)</button><button type="button" data-calc-example="sqrt(81)">√81 = 9</button><button type="button" data-calc-example="log(8,2)">log₂(8) = 3</button></div></details></section>
+        <section id="calc-templates" hidden><label for="calc-tool">Calculation type</label><select id="calc-tool"></select><div id="calc-fields" class="calc-fields"></div><label id="calc-unit-wrap">Length unit (all dimensions use the same unit) <select id="calc-unit"></select></label><pre id="calc-formula" class="calc-formula"></pre></section>
+        <div id="calc-tools-submit"><button type="submit" class="primary" id="calc-evaluate">=</button></div>
+      </form>
+      <section class="calc-result" aria-label="Calculation actions"><div id="calc-status" role="status"></div><div class="calc-actions"><button type="button" id="calc-copy" disabled>Copy calculation</button><button type="button" id="calc-copy-value" disabled>Copy value</button><button type="button" id="calc-insert" class="primary" disabled>Insert in note</button></div></section>
+      <details class="calc-history"><summary>Calculation history (this session)</summary><div id="calc-history"></div><button type="button" id="calc-clear-history">Clear history</button></details>
     </dialog>
     <dialog id="search-dialog" aria-labelledby="search-heading">
       <h2 id="search-heading">Search vault</h2>
@@ -912,6 +1184,34 @@
     </dialog>
 
     <!-- Encrypted Account-to-Account ZIP Transfer Dialog -->
+    <dialog id="import-choice-dialog" aria-labelledby="import-choice-heading">
+      <div class="dialog-head"><h2 id="import-choice-heading">Import</h2><button type="button" class="icon-btn" id="import-choice-close" aria-label="Close import">×</button></div>
+      <div class="mm-import-choices" role="group" aria-label="Import type">
+        <button type="button" id="import-choice-zip" data-import-mode="zip" aria-pressed="true"><strong>ZIP archive</strong><span>Notes, documents and folders</span></button>
+        <button type="button" id="import-choice-files" data-import-mode="files" aria-pressed="false"><strong>Text files</strong><span>Markdown and plain text</span></button>
+        <button type="button" id="import-choice-folder" data-import-mode="folder" aria-pressed="false"><strong>Folder</strong><span>Keep the folder structure</span></button>
+      </div>
+      <form id="import-choice-form">
+        <div class="mm-import-picker" data-import-panel="zip">
+          <label for="import-zip-file">Choose a ZIP archive</label>
+          <input type="file" id="import-zip-file" accept=".zip,application/zip,application/x-zip-compressed">
+          <p class="agent-sub">Ordinary ZIPs do not need a password. A protected Memory Map transfer asks for its original passphrase.</p>
+        </div>
+        <div class="mm-import-picker" data-import-panel="files" hidden>
+          <label for="import-files">Choose Markdown or text files</label>
+          <input type="file" id="import-files" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple>
+        </div>
+        <div class="mm-import-picker" data-import-panel="folder" hidden>
+          <label for="folder-input">Choose an entire folder</label>
+          <input id="folder-input" type="file" webkitdirectory multiple aria-label="Import vault folder">
+          <p class="agent-sub">If your file picker cannot select folders, compress the folder into a ZIP and choose ZIP archive.</p>
+        </div>
+        <p id="import-selection" class="agent-sub" aria-live="polite"></p>
+        <p id="import-result" class="mm-import-result" role="status" aria-live="polite" hidden></p>
+        <div class="dialog-actions mm-import-actions"><button type="button" id="import-choice-cancel">Close</button><button type="submit" class="primary" id="import-choice-submit" disabled>Import</button></div>
+      </form>
+    </dialog>
+
     <dialog id="transfer-dialog" aria-labelledby="transfer-heading">
       <form id="transfer-form">
         <div class="dialog-head">
@@ -919,10 +1219,7 @@
           <button type="button" id="transfer-close" class="icon-btn">×</button>
         </div>
         <p id="transfer-desc" class="plan-meta"></p>
-        <div id="transfer-file-wrap" hidden>
-          <label for="transfer-file">Encrypted transfer ZIP</label>
-          <input id="transfer-file" type="file" accept=".zip,application/zip">
-        </div>
+        <div id="transfer-file-wrap" hidden><label>Encrypted ZIP</label><p id="transfer-file-name" class="mm-selected-zip"></p></div>
         <div id="transfer-scope-wrap" hidden>
           <label for="transfer-scope">Export scope</label>
           <select id="transfer-scope">
@@ -937,7 +1234,8 @@
             <option value="skip">Skip notes with existing titles</option>
           </select>
         </div>
-        <label for="transfer-passphrase">Transfer passphrase (min 8 characters)</label>
+        <label id="transfer-passphrase-label" for="transfer-passphrase">ZIP passphrase</label>
+        <p id="transfer-passphrase-help" class="agent-sub"></p>
         <input id="transfer-passphrase" type="password" minlength="8" maxlength="512" required autocomplete="new-password">
         <p id="transfer-error" class="error" role="alert" hidden></p>
         <div class="dialog-actions">
@@ -1031,7 +1329,7 @@
           <h2 id="mirror-heading">Markdown folder mirror</h2>
           <button type="button" id="mirror-close" class="icon-btn">×</button>
         </div>
-        <p class="plan-meta">Copy active notes into a local Markdown folder for Obsidian or another editor. Password-protected notes are excluded.</p>
+        <p class="plan-meta">Write Markdown, original attachments and a JSON index for Obsidian and AI tools. This is a separate, unencrypted copy. Password-protected notes are excluded. Do not share it unless you intend to share its contents.</p>
         <label for="mirror-dir">Target folder path</label>
         <input id="mirror-dir" placeholder="/Users/you/Documents/MemoryMap-Mirror" spellcheck="false">
         <label class="share-toggle"><input id="mirror-enabled" type="checkbox"> Automatically sync changes to this folder</label>
@@ -1130,17 +1428,27 @@
           </section>
           <section data-settings-pane="data" aria-labelledby="settings-data-heading" hidden>
             <h3 id="settings-data-heading" data-i18n="profile-data">Import &amp; export</h3>
-            <div class="settings-actions">
-              <button type="button" id="export">Export Markdown (.zip)</button>
-              <button type="button" id="export-portable">Export portable vault (.zip)</button>
-              <button type="button" id="export-brain">Export AI Brain (.json)</button>
-              <button type="button" id="backup">Encrypted backup (.xotira)</button>
-              <button type="button" id="export-note-docx">Export current note (.docx)</button>
-              <button type="button" id="export-note-epub">Export current note (.epub)</button>
-              <button type="button" id="export-encrypted-zip">Send encrypted ZIP to account…</button>
-              <button type="button" id="import-encrypted-zip">Import encrypted account ZIP…</button>
-              <button type="button" id="open-mirror">Markdown folder mirror…</button>
-              <button type="button" id="settings-export-pdf">Print or save current note (.pdf)</button>
+            <div class="mm-export-choice vault-location"><strong>Private vault on this device</strong><p id="vault-location" class="plan-meta">Loading storage location…</p><p>Encrypted original data. Use the readable exports below when sharing with another person or AI.</p></div>
+            <div class="mm-data-sections">
+              <section class="mm-data-section" aria-label="Import">
+                <h4>Import</h4><p>Choose a ZIP from Memory Map, Obsidian or Notion. Regular ZIP files do not need a passphrase.</p>
+                <div class="settings-actions"><button type="button" class="primary" id="settings-import-zip">Import ZIP…</button><button type="button" id="settings-import-files">Text / Markdown files…</button><button type="button" id="settings-import-folder">Folder…</button></div>
+              </section>
+              <section class="mm-data-section" aria-label="Export and backup">
+                <h4>Export &amp; backup</h4>
+                <div class="mm-export-choice"><button type="button" id="export">Notes &amp; attachments (.zip)</button><p>Readable Markdown and files. Import this ZIP into another workspace. Not encrypted.</p></div>
+                <div class="mm-export-choice"><button type="button" id="backup">Encrypted backup (.xotira)</button><p>Full private vault backup. Protected by your existing vault password.</p></div>
+                <div class="mm-export-choice"><button type="button" id="export-encrypted-zip">Share encrypted ZIP…</button><p>Send notes to another account. Set a separate ZIP passphrase.</p></div>
+                <div class="mm-export-choice"><button type="button" id="export-ai-workspace">Export readable workspace for AI (.zip)</button><p>Folder tree, Markdown, original attachments and JSON index. Not encrypted.</p></div>
+                <div class="mm-export-choice"><button type="button" id="open-mirror">Readable folder in Documents…</button><p>Optional local Markdown mirror. Others with access to that folder can read its contents.</p></div>
+                <p>To export just the open note as DOCX or PDF, use <strong>View</strong> in its editor.</p>
+              </section>
+              <details class="mm-data-section mm-data-advanced"><summary>Advanced formats &amp; synchronization</summary>
+                <div class="mm-export-choice"><button type="button" id="export-portable">Portable backup (.zip)</button><p>Full encrypted vault snapshot plus readable files. A full vault restore is separate from ordinary ZIP import.</p></div>
+                <div class="mm-export-choice"><button type="button" id="export-brain">Export AI Brain (.json)</button><p>Structured note and link data. Not encrypted.</p></div>
+                
+                <div class="settings-actions"><button type="button" id="copy-ai-note">Copy current note for AI</button><button type="button" id="export-note-epub">Current note (.epub)</button></div>
+              </details>
             </div>
             <p id="settings-export-status" class="agent-sub" role="status"></p>
           </section>
@@ -1151,16 +1459,52 @@
             <p class="agent-sub">Updates open the next time you launch the app.</p>
             <div class="settings-actions">
               <button type="button" id="updates-refresh">Refresh status</button>
-              <a href="https://github.com/N-Muhammadjonov/memory-map/releases" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a>
+              <a id="github-releases" href="https://github.com/N-Muhammadjonov/memory-map/releases" target="_blank" rel="noopener noreferrer" title="Open the official Memory Map releases page in your browser">GitHub Releases ↗</a>
             </div>
           </section>
         </div>
       </div>
     </dialog>
 
-    <input type="file" id="import-zip-file" accept=".zip,application/zip" hidden>
+    
     <input type="file" id="legacy-properties-file" accept=".json,application/json" hidden>
-    <input type="file" id="import-files" accept=".md,.markdown,.txt,text/markdown,text/plain" multiple hidden>
+    
   </main>
+  <dialog id="print-preview" aria-labelledby="print-preview-title">
+    <header class="print-heading">
+      <div><h2 id="print-preview-title">Print preview</h2><p class="print-source"></p></div>
+      <button type="button" class="icon-btn" data-print="close" aria-label="Close print preview">×</button>
+    </header>
+    <div class="print-body">
+      <form class="print-settings">
+        <label>Paper size <select name="paper"><option value="a4">A4</option><option value="a5">A5</option><option value="a3">A3</option><option value="letter">US Letter</option><option value="legal">US Legal</option><option value="custom">Custom size</option></select></label>
+        <div class="print-custom" hidden>
+          <label>Width (mm) <input name="width" type="number" min="70" max="600" step="0.1" value="210" required disabled></label>
+          <label>Height (mm) <input name="height" type="number" min="70" max="600" step="0.1" value="297" required disabled></label>
+        </div>
+        <label>Orientation <select name="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+        <label>Margin (mm) <input name="margin" type="number" min="0" max="60" step="0.1" value="12" required></label>
+        <label>Pages per sheet <select name="perSheet"><option value="1">1 page</option><option value="2">2 pages</option></select></label>
+        <label>Document pages <input name="pages" type="text" placeholder="All pages" maxlength="200" spellcheck="false" aria-describedby="print-range-help"></label>
+        <small id="print-range-help">Enter a range like 1–3, 5.</small>
+        <button type="submit" class="ghost-btn">Update preview</button>
+      </form>
+      <div class="print-paper-panel">
+        <div class="print-sheets" aria-label="Prepared print sheets"></div>
+        <div class="print-navigation">
+          <button type="button" class="icon-btn" aria-label="Previous sheet" data-print="previous" disabled>‹</button>
+          <span class="print-position" aria-live="polite"></span>
+          <button type="button" class="icon-btn" aria-label="Next sheet" data-print="next" disabled>›</button>
+          <button type="button" class="ghost-btn" aria-pressed="false" data-print="spread" disabled>Two-sheet view</button>
+        </div>
+      </div>
+    </div>
+    <p class="print-error error" role="alert"></p>
+    <footer class="print-footer">
+      <p class="print-summary" aria-live="polite"></p>
+      <button type="button" class="ghost-btn" data-print="save" disabled>Save PDF</button>
+      <button type="button" class="btn primary" data-print="print" disabled>Print…</button>
+    </footer>
+  </dialog>
 </body>
 </html>

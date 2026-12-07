@@ -34,6 +34,12 @@ function fontSize(mark, width) {
   return Math.max(8, mark.size * width / REFERENCE_WIDTH);
 }
 
+function vector(tag, attributes = {}) {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+  return node;
+}
+
 function textLines(context, mark, width) {
   const size = fontSize(mark, width);
   context.font = "600 " + size + "px system-ui, sans-serif";
@@ -81,6 +87,7 @@ export class AttachmentMarkup {
     this.sizes = {ink: 4, highlight: 24, text: 26};
     this.colors = {ink: "#dc2626", highlight: "#fde047", text: "#dc2626"};
     this.history = [];
+    this.future = [];
     this.marks = [];
     this.ready = false;
     this.dirty = false;
@@ -92,6 +99,7 @@ export class AttachmentMarkup {
   buildControls() {
     this.tools = document.createElement("div");
     this.tools.className = "markup-tools";
+    this.tools.dataset.documentGroup = "draw";
     this.editor = document.createElement("div");
     this.editor.className = "markup-controls";
     this.editor.hidden = true;
@@ -100,7 +108,15 @@ export class AttachmentMarkup {
     this.status.setAttribute("role", "status");
     this.open = control("button", "markup-open");
     this.open.setAttribute("aria-pressed", "false");
-    this.open.addEventListener("click", () => this.setMode(this.mode ? "" : this.preferred));
+    this.open.addEventListener("click", async () => {
+      try {
+        if (!this.mode) await this.viewer.usePageLayout?.(this.session);
+        if (this.session.abort?.signal.aborted) return;
+        this.setMode(this.mode ? "" : this.preferred);
+      } catch (error) {
+        this.status.textContent = error.message;
+      }
+    });
     this.modeButtons = new Map();
     for (const mode of ["ink", "highlight", "text", "eraser"]) {
       const button = control("button", "markup-" + mode);
@@ -124,9 +140,31 @@ export class AttachmentMarkup {
     this.undo = control("button", "markup-undo");
     this.undo.addEventListener("click", () => {
       if (!this.history.length) return;
+      this.future.push(this.marks);
       this.marks = this.history.pop();
       this.changed();
     });
+    this.redo = control("button", "markup-redo");
+    this.redo.textContent = "Redo";
+    this.redo.addEventListener("click", () => {
+      if (!this.future.length) return;
+      this.history.push(this.marks);
+      this.marks = this.future.pop();
+      this.changed();
+    });
+    const swatches = this.swatches = document.createElement("div");
+    swatches.className = "markup-swatches";
+    for (const tone of ["#202828", "#dc2626", "#2563eb", "#15803d", "#fde047", "#db2777"]) {
+      const choice = document.createElement("button");
+      choice.type = "button";
+      choice.style.backgroundColor = tone;
+      choice.setAttribute("aria-label", `Stroke or marker color ${tone}`);
+      choice.addEventListener("click", () => {
+        if (!this.mode || this.mode === "eraser") return;
+        this.color.value = this.colors[this.mode] = tone;
+      });
+      swatches.append(choice);
+    }
     this.save = control("button", "markup-save");
     this.save.className = "primary";
     this.save.addEventListener("click", () => { void this.flush().catch(() => {}); });
@@ -135,7 +173,7 @@ export class AttachmentMarkup {
     this.reload.addEventListener("click", () => {
       if (!this.dirty || window.confirm(t("markup-discard"))) void this.load();
     });
-    this.editor.append(color, size, this.undo, this.save, this.text);
+    this.editor.append(color, swatches, size, this.undo, this.redo, this.save, this.text);
     if (this.canEdit) this.tools.append(this.open, this.editor);
     this.tools.append(this.reload, this.status);
     this.viewer.tools.append(this.tools);
@@ -154,10 +192,10 @@ export class AttachmentMarkup {
     const stage = document.createElement("div");
     stage.className = "markup-stage" + (style ? " " + style : "");
     this.stage = stage;
-    const layer = this.layer = document.createElement("canvas");
-    layer.className = "markup-layer";
+    const layer = this.layer = vector("svg");
+    layer.classList.add("markup-layer");
     layer.setAttribute("aria-label", t("markup-layer"));
-    this.context = layer.getContext("2d");
+    this.context = document.createElement("canvas").getContext("2d");
     this.textReader = document.createElement("span");
     this.textReader.className = "sr-only";
     stage.append(element, layer, this.textReader);
@@ -197,6 +235,7 @@ export class AttachmentMarkup {
       this.revision = data.revision;
       this.marks = data.marks;
       this.history = [];
+      this.future = [];
       this.dirty = false;
       this.ready = true;
       this.status.textContent = "";
@@ -230,6 +269,8 @@ export class AttachmentMarkup {
     this.open.disabled = !this.ready || !this.context || Boolean(this.saving);
     this.save.disabled = !this.ready || !this.dirty || Boolean(this.saving);
     this.undo.disabled = !this.ready || !this.history.length || Boolean(this.saving);
+    this.redo.disabled = !this.ready || !this.future.length || Boolean(this.saving);
+    this.swatches.hidden = !this.mode || this.mode === "eraser";
     for (const button of this.modeButtons.values()) button.disabled = !this.ready || Boolean(this.saving);
     this.text.disabled = this.color.disabled = this.size.disabled = !this.ready || this.mode === "eraser" || Boolean(this.saving);
     if (this.layer) {
@@ -246,7 +287,7 @@ export class AttachmentMarkup {
       return;
     }
     this.history.push(this.marks);
-    if (this.history.length > 40) this.history.shift();
+    this.future = [];
     this.marks = marks;
     this.changed();
   }
@@ -326,42 +367,38 @@ export class AttachmentMarkup {
       this.frame = 0;
       const {width, height} = this.stage.getBoundingClientRect();
       if (!width || !height) return;
-      const scale = Math.min(devicePixelRatio || 1, 2, 4096 / Math.max(width, height));
-      const pixelsWide = Math.max(1, Math.ceil(width * scale));
-      const pixelsHigh = Math.max(1, Math.ceil(height * scale));
-      if (this.layer.width !== pixelsWide) this.layer.width = pixelsWide;
-      if (this.layer.height !== pixelsHigh) this.layer.height = pixelsHigh;
-      const context = this.context;
-      context.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
-      context.clearRect(0, 0, width, height);
-      for (const item of this.marks) this.paint(item, width, height);
-      if (this.stroke) this.paint(this.stroke, width, height);
+      this.layer.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      const drawings = this.marks.map(mark => this.paint(mark, width, height));
+      if (this.stroke) drawings.push(this.paint(this.stroke, width, height));
+      this.layer.replaceChildren(...drawings);
     });
   }
 
   paint(mark, width, height) {
-    const context = this.context;
-    context.globalAlpha = mark.kind === "highlight" ? 0.35 : 1;
-    context.fillStyle = context.strokeStyle = mark.color;
     if (mark.kind === "text") {
-      const layout = textLines(context, mark, width);
+      const layout = textLines(this.context, mark, width);
       const top = Math.min(mark.point[1] * height, Math.max(0, height - layout.height));
-      context.textBaseline = "top";
-      layout.lines.forEach((line, index) => context.fillText(line, layout.position, top + index * layout.size * 1.2));
-      return;
+      const group = vector("g");
+      const lineWidth = Math.max(...layout.lines.map(line => this.context.measureText(line).width));
+      group.append(vector("rect", {x: Math.max(0, layout.position - 4), y: Math.max(0, top - 3),
+        width: lineWidth + 8, height: layout.height + 6, rx: 3, fill: "#fffefa", stroke: mark.color}));
+      for (const [index, line] of layout.lines.entries()) {
+        const text = vector("text", {x: layout.position, y: top + (index + .87) * layout.size * 1.2,
+          "font-size": layout.size, "font-family": "system-ui, sans-serif", fill: "#202828"});
+        text.textContent = line;
+        group.append(text);
+      }
+      return group;
     }
-    context.lineWidth = Math.max(1, mark.size * width / REFERENCE_WIDTH);
-    context.lineCap = context.lineJoin = "round";
-    const first = mark.points[0];
-    context.beginPath();
+    const thickness = Math.max(1, mark.size * width / REFERENCE_WIDTH);
+    const opacity = mark.kind === "highlight" ? .35 : 1;
     if (mark.points.length === 1) {
-      context.arc(first[0] * width, first[1] * height, context.lineWidth / 2, 0, Math.PI * 2);
-      context.fill();
-      return;
+      return vector("circle", {cx: mark.points[0][0] * width, cy: mark.points[0][1] * height,
+        r: thickness / 2, fill: mark.color, opacity});
     }
-    context.moveTo(first[0] * width, first[1] * height);
-    for (const point of mark.points.slice(1)) context.lineTo(point[0] * width, point[1] * height);
-    context.stroke();
+    return vector("polyline", {points: mark.points.map(([x, y]) => `${x * width},${y * height}`).join(" "),
+      fill: "none", stroke: mark.color, "stroke-width": thickness, "stroke-linecap": "round",
+      "stroke-linejoin": "round", opacity});
   }
 
   async flush() {

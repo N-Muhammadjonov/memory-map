@@ -107,8 +107,9 @@ export function extractCardsFromMarkdown(body, sourceTitle = "") {
     cards.push({id: cardHash(f, b), front: f, back: b, kind, source: sourceTitle, isCustom: false});
   };
 
-  for (const m of text.matchAll(/<details[^>]*>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi)) {
-    push(stripMd(m[1]), stripMd(m[2]), "Toggle");
+  for (const m of text.matchAll(/<details([^>]*)>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi)) {
+    if(/data-mm-flashcard="1"/.test(m[1])){const decode=v=>v.trim().replace(/&(amp|lt|gt|quot|#10);/g,(_,key)=>({amp:"&",lt:"<",gt:">",quot:'"',"#10":"\n"}[key]));push(decode(m[2]),decode(m[3]),"Flashcard");}
+    else push(stripMd(m[2]),stripMd(m[3]),"Toggle");
   }
 
   const lines = text.split("\n");

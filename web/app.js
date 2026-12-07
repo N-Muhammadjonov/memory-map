@@ -1,19 +1,23 @@
+import {setupCalculator, openImageRotation} from "./folder.js";
+import {parseCalculationText,calculationSourceOffset} from "./folder.js";
 import {saveBlob, dataUrlBlob} from "./native-downloads.js";
+import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
-import {localDateTime, reminderCalendarFile, utcReminder} from "./work-planning.js";
-import {NoteGraph} from "./graph.js";
+import {localDateTime, reminderCalendarFile, utcReminder, dateKey, monthDays, calendarEntries, buildRoadmaps} from "./work-planning.js";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-relationships1";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
-import {FileViewer, fileLabel, fileType} from "./viewer.js";
-import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js";
+import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
+import {materialRoot} from "./material-format.js";
+import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js?v=53-editor3";
 import {folderPacket, folderTree, droppedFolders} from "./folder.js";
 import {LocalSpelling} from "./spelling.js";
-import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js";
+import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw1";
 import {renderProperties} from "./properties.js";
-import {NotionEditor} from "./notion-editor.js";
+import {NotionEditor} from "./notion-editor.js?v=54-rename1";
 import {DatabaseView, noteFields, STATUS_LIST, PRIORITY_LIST} from "./database-view.js";
 import {CommandPalette} from "./command-palette.js";
-import {StudyMode, extractCardsFromMarkdown} from "./study-mode.js";
+import {StudyMode, extractCardsFromMarkdown} from "./study-mode.js?v=53-inline1";
 import {NOTE_TEMPLATES, PROFESSION_PACKS, todayISO} from "./templates.js";
 import {TrashDrop} from "./trash-drop.js";
 import {renderHome} from "./home.js";
@@ -59,14 +63,14 @@ const state = {
   data: {nodes: [], files: [], edges: [], hits: []},
   trash: false, tag: null, focused: false, showMapFiles: true,
   graphGroup: "", graphItems: [], graphListLimit: 100,
-  graphTopics: new Map(), graphData: null, graphFocusId: null, manualGraph: false,
+  graphTopics: new Map(), graphData: null, graphFocusId: null, graphGrouping: "topic", manualGraph: false,
   sourceMode: false,
   view: "home", // home | map | db | note | file
   library: "notes", tabs: [], files: [], fileSequence: 0,
   upload: null, positions: {}, positionRevision: 0, positionWrites: new Map(), imageUrls: new Map(),
   metadata: null, drawingBusy: false, reminders: {}, reminderSequence: 0,
   fieldWrites: Promise.resolve(), session: 0,
-  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, split: false, zen: false,
+  folderImport: false, sidebar: !matchMedia("(max-width: 1000px)").matches, inspector: false, zen: false,
   history: [], histIdx: -1,
   theme: (() => { try { return localStorage.getItem("xotira-theme") || "dark"; } catch { return "dark"; } })(),
   folders: new Set(), fileFolders: new Set(),
@@ -81,20 +85,28 @@ const graph = new NoteGraph(
   id => void run(() => openGraphItem(id)),
   touch,
   (id, position) => void run(() => moveGraphItem(id, position)),
+  zoom => { $("graph-zoom").textContent = Math.round(zoom * 100) + "%"; },
+  inspectGraphItem,
 );
 
-const graphChrome = new ResizeObserver(() => {
+function syncGraphChrome() {
   const canvas = $("graph").getBoundingClientRect();
   if (!canvas.height || $("graph").hidden) return;
-  const meta = $("graph-meta").getBoundingClientRect();
   const controls = $("graph-controls").getBoundingClientRect();
-  graph.setViewportInsets(Math.max(14, meta.bottom - canvas.top + 12),
-    Math.max(14, canvas.bottom - controls.top + 14));
-});
-graphChrome.observe($("graph-meta"));
+  const inspector = $("graph-inspector").getBoundingClientRect();
+  const overlaysCanvas = inspector.height && inspector.left < canvas.right - 1;
+  graph.setViewportInsets($("graph-tools").querySelector(".graph-view-controls").offsetHeight + 19, Math.max(
+    controls.height ? canvas.bottom - controls.top + 12 : 40,
+    overlaysCanvas ? canvas.bottom - inspector.top + 10 : 0,
+  ));
+}
+const graphChrome = new ResizeObserver(syncGraphChrome);
+graphChrome.observe($("graph-plot"));
 graphChrome.observe($("graph-controls"));
+graphChrome.observe($("graph-inspector"));
 
 $("living-toggle").setAttribute("aria-pressed", String(graph.living));
+$("graph-flow").setAttribute("aria-pressed", String(graph.flow));
 
 const inlineMindViews = new Map();
 const mindMapActions = {
@@ -110,7 +122,17 @@ const mindMapActions = {
   onSave: () => { if (state.unlocked) void run(refresh); },
 };
 const viewer = new FileViewer($("viewer-content"), $("viewer-tools"), $("viewer-title"), request, openCanvasReference,
-  mindMapActions);
+  {...mindMapActions, editHost: $("viewer-edit-tools"), onAttachmentEdit: file => {
+    const inline = inlineFiles.get(file.id);
+    if (inline) {
+      inline.view.close();
+      void inline.view.open(inline.owner, file, inline.canEdit);
+    }
+    invalidateImage(file.id);
+    notionEditor.hydrateImages(`attachment:${file.id}`);
+    status("Edits saved to the vault.");
+    void run(refresh);
+  }});
 
 let savedViewWrites = Promise.resolve();
 let savedViewSequence = 0;
@@ -156,32 +178,159 @@ const dbView = new DatabaseView(
 );
 
 function syncEditorHistoryButtons() {
-  if ($("note-undo")) $("note-undo").disabled = !notionEditor.canUndo();
-  if ($("note-redo")) $("note-redo").disabled = !notionEditor.canRedo();
+  const documentEditing = materialRoot(document.activeElement);
+  if ($("note-undo")) $("note-undo").disabled = documentEditing ? !document.queryCommandEnabled("undo") : !notionEditor.canUndo();
+  if ($("note-redo")) $("note-redo").disabled = documentEditing ? !document.queryCommandEnabled("redo") : !notionEditor.canRedo();
 }
 
 const SPELL_KEY = "memorymap-spell-en";
 const spellSaved = (() => { try { return localStorage.getItem(SPELL_KEY) === "1"; } catch { return false; } })();
 const notionEditor = new NotionEditor($("notion-editor"), $("slash-popover"), $("bubble-bar"), {
   getNotes: () => state.data.nodes,
+  resolveLinkLabel: liveNoteLinkLabel,
   openAI: options => void aiPanel.open(options),
+  onModule: (kind,slot) => mountInlineModule(kind,slot),
+  onInsertTool: (kind,range) => insertEditorTool(kind,range),
   checkCode: (language, source, signal) => request("/snippets/check", {body: {language, source}, signal}),
   runCode: (language, source) => request("/snippets/run", {body: {language, source}}),
   onOpenLink: (kind, ref) => void run(() => openInlineReference(kind, ref)),
+  canTrashAttachment: id => state.note?.attachments.some(file => file.id === id && (!file.noteId || file.noteId === state.note.id)),
+  onTrashAttachment: id => void run(() => {
+    const file = state.note?.attachments.find(file => file.id === id);
+    if (file && (!file.noteId || file.noteId === state.note.id)) return changeFileTrash({...file, noteId: state.note.id}, "move");
+  }),
   onHistoryChange: syncEditorHistoryButtons,
   onChange: md => {
     $("body").value = md;
     scheduleSave();
+    renderInlineFiles();
   },
   resolveImage: (src, alt) => resolveEmbeddedImage(src, alt),
   getMindMaps: () => [...inlineMindViews].filter(([, entry]) => entry.noteId === state.note?.id)
     .map(([id, entry]) => [id, entry.card]),
 });
-$("note-undo")?.addEventListener("click", () => notionEditor.undo());
-$("note-redo")?.addEventListener("click", () => notionEditor.redo());
+for (const command of ["undo", "redo"]) {
+  const control = $(`note-${command}`);
+  control?.addEventListener("pointerdown", event => event.preventDefault());
+  control?.addEventListener("click", () => {
+    if (materialRoot(document.activeElement)) document.execCommand(command);
+    else notionEditor[command]();
+    syncEditorHistoryButtons();
+  });
+}
+document.addEventListener("selectionchange", syncEditorHistoryButtons);
+document.addEventListener("input", event => {
+  if (materialRoot(event.target)) syncEditorHistoryButtons();
+}, true);
 
 const cmdPalette = new CommandPalette($("cmd-dialog"), () => buildCommandItems());
 const studyMode = new StudyMode($("study-dialog"));
+
+function mountInlineModule(kind,slot) {
+  const host=slot.querySelector(".mm-module-body"), owner=state.note?.id, session=state.session;
+  let month=new Date(),day=dateKey(month),selected=slot.dataset.mmModuleRef||"",tasks=null,query="",sequence=0,pending=false;
+  month.setDate(1);
+  const live=()=>slot.isConnected&&state.unlocked&&!state.trash&&state.session===session&&state.note?.id===owner&&!state.note.locked&&!state.note.trashed;
+  const node=(tag,text,cls)=>{const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;};
+  const btn=(label,action)=>{const b=node("button",label,"ghost-btn");b.type="button";b.addEventListener("click",action);return b;};
+  const input=(type,placeholder)=>{const e=node("input");e.type=type;e.placeholder=placeholder;e.setAttribute("aria-label",placeholder);return e;};
+  const row=(...parts)=>{const e=node("div",undefined,"mm-inline-row");e.append(...parts);return e;};
+  const info=(text)=>node("p",text,"plan-meta");
+  const showError=error=>{if(live()){host.querySelector(".mm-inline-error")?.remove();host.append(node("p",error.message||String(error),"error mm-inline-error"));}};
+  const act=async(action)=>{if(!live()||pending)return;pending=true;try{await action();if(live())render();}catch(e){showError(e);}finally{pending=false;}};
+  const open=id=>{if(live())void run(()=>openNote(id,false,"note"));};
+  const full=(mode,label)=>btn(label,()=>{if(live())openPlanning(mode);});
+  async function getTasks(){const id=++sequence;try{const list=await loadAllVaultTasks();if(live()&&id===sequence){tasks=Array.isArray(list)?list:[];render();}}catch(e){showError(e);}}
+  function taskRow(task){
+    const checkbox=input("checkbox","Complete task");checkbox.checked=!!task.done;
+    checkbox.addEventListener("change",()=>{const done=checkbox.checked;checkbox.checked=!!task.done;checkbox.disabled=true;void act(async()=>{try{if(task.linkedNote){await updateNoteFields(task.noteId,{status:done?"done":"todo"});tasks=await loadAllVaultTasks();}else tasks=await toggleVaultTask({...task,done});}finally{checkbox.disabled=false;}});});
+    const label=node("label",undefined,"mm-inline-task");label.append(checkbox,node("span",task.text));return label;
+  }
+  function render(){
+    if(!live())return;
+    host.replaceChildren();
+    const notes=state.data.nodes.filter(n=>!n.trashed&&!n.locked);
+    if(kind==="calendar"){
+      // A date link, not a nested editable calendar. Persist the selected day in the note.
+      const valid=value=>/^\d{4}-\d{2}-\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value+'T12:00:00'))&&dateKey(new Date(value+'T12:00:00'))===value;
+      const current=valid(slot.dataset.mmModuleRef||'')?slot.dataset.mmModuleRef:dateKey(new Date());
+      const picker=input("date",t("Choose calendar date"));picker.value=current;
+      const dateLabel=value=>new Intl.DateTimeFormat(document.documentElement.lang||"en",{dateStyle:"medium"}).format(new Date(value+"T12:00:00"));
+      const link=btn(dateLabel(current),()=>{if(!live())return;const value=valid(slot.dataset.mmModuleRef||'')?slot.dataset.mmModuleRef:current;dbView.calendarDay=value;dbView.month=new Date(value+"T12:00:00");dbView.month.setDate(1);openPlanning("calendar");});link.classList.add("mm-calendar-date-link");
+      picker.addEventListener("change",()=>{if(!valid(picker.value))return;slot.dataset.mmModuleRef=picker.value;link.textContent=dateLabel(picker.value);notionEditor.emit();});
+      host.append(row(picker,link));
+    }else if(kind==="roadmap"||kind==="tasks"){
+      const refresh=btn("Refresh",()=>void getTasks());
+      host.append(row(full(kind==="roadmap"?"roadmaps":"tasks",kind==="roadmap"?"Full roadmaps":"All tasks"),refresh));
+      if(kind==="roadmap"){
+        const title=input("text","New roadmap title");title.maxLength=180;
+        host.append(row(title,btn("Create roadmap",()=>{const text=title.value.trim();if(!text){title.focus();return;}void act(async()=>{const tpl=NOTE_TEMPLATES.find(t=>t.id==="roadmap");[selected]=await newNotes([{title:text,body:tpl.body(),tags:tpl.tags,useAvailableTitle:true}]);slot.dataset.mmModuleRef=selected;notionEditor.emit();tasks=await loadAllVaultTasks();});})));
+      }
+      if(tasks===null){host.append(info("Loading tasks…"));return;}
+      if(kind==="tasks"){
+        const active=tasks.filter(t=>notes.some(n=>n.id===t.noteId));host.append(info(`${active.filter(t=>t.done).length} of ${active.length} completed`));
+        for(const task of active.slice(0,100))host.append(row(taskRow(task),btn("Open note",()=>open(task.noteId))));
+        if(active.length>100)host.append(info("Showing the first 100 tasks. Open All tasks for the full list."));return;
+      }
+      const plans=buildRoadmaps(notes,tasks);if(!plans.length){host.append(info("Create a roadmap to start."));return;}
+      const plan=plans.find(p=>p.note.id===selected);
+      const select=node("select");select.setAttribute("aria-label","Choose roadmap");select.append(new Option(selected&&!plan?"Roadmap unavailable — choose another":"Choose a roadmap", ""),...plans.map(p=>new Option(p.note.title,p.note.id)));select.value=plan?selected:"";select.addEventListener("change",()=>{selected=select.value;slot.dataset.mmModuleRef=selected;notionEditor.emit();render();});
+      if(!plan){host.append(row(select),info(selected?"The linked roadmap is unavailable. Restore it or choose another.":"Choose a roadmap to link it to this note."));return;}
+      const progress=node("progress");progress.max=Math.max(1,plan.total);progress.value=plan.done;progress.setAttribute("aria-label",`${plan.done} of ${plan.total} tasks completed`);
+      host.append(row(select,btn("Open roadmap note",()=>open(selected))),row(progress,info(`${plan.done}/${plan.total} completed`)));
+      for(const phase of plan.phases){const card=node("div",undefined,"mm-inline-phase");card.append(node("strong",phase.name),info(`${phase.done}/${phase.total}`));for(const task of phase.tasks)card.append(taskRow(task));host.append(card);}
+    }else if(kind==="database"){
+      const filter=input("search","Filter active notes");filter.value=query;const items=node("div",undefined,"mm-inline-database");
+      const list=()=>{items.replaceChildren();const matches=notes.filter(n=>n.title.toLowerCase().includes(query.toLowerCase()));for(const note of matches.slice(0,100)){const f=note.entity?.fields||{};items.append(row(btn(note.title,()=>open(note.id)),info([f.type||"Note",f.status,f.due].filter(Boolean).join(" · "))));}if(!matches.length)items.append(info("No matching notes."));if(matches.length>100)items.append(info("Open the full database for all records."));};
+      filter.addEventListener("input",()=>{query=filter.value;list();});host.append(row(filter,full("table","Full database"),full("kanban","Kanban")),items);list();
+    }else if(kind==="timer")host.append(info("Uses the same focus timer as the main toolbar."),btn("Open focus timer",()=>$("focus-timer").click()));
+    else if(kind==="study")host.append(info("Review this note's cards with the existing study scheduler."),btn("Start flashcard review",()=>$("study-note").click()));
+  }
+  slot._refreshModule=()=>{if(!live()||pending)return;const unavailable=kind==="roadmap"&&selected&&!state.data.nodes.some(n=>n.id===selected&&!n.trashed&&!n.locked);if(host.contains(document.activeElement)&&!unavailable)return;if(["calendar","database","roadmap","tasks"].includes(kind))render();};
+  render();if(kind==="roadmap"||kind==="tasks")void getTasks();
+}
+function refreshInlineModules(){for(const slot of notionEditor.doc.querySelectorAll(".n-inline-module"))slot._refreshModule?.();}
+
+function captureCalculatorAnchor(range=undefined){
+  if(!state.unlocked||state.view!=="note"||!state.note||state.note.locked||state.note.trashed||state.trash)return null;
+  const base={id:state.note.id,session:state.session,version:state.editVersion,source:state.sourceMode};
+  if(state.sourceMode)return {...base,body:$("body").value,offset:$("body").selectionEnd};
+  const point=range===undefined?notionEditor.captureBlockRange():range;
+  let block=point?.endContainer;
+  if(block?.nodeType===Node.TEXT_NODE)block=block.parentElement;
+  while(block&&block.parentElement&&block.parentElement!==notionEditor.doc)block=block.parentElement;
+  if(block?.parentElement!==notionEditor.doc)block=null;
+  return {...base,body:notionEditor.getValue(),block};
+}
+function calculatorAnchorLive(anchor){
+  if(!(anchor&&state.unlocked&&!state.trash&&state.view==="note"&&state.note?.id===anchor.id&&!state.note.trashed&&!state.note.locked&&state.session===anchor.session&&state.editVersion===anchor.version&&state.sourceMode===anchor.source))return false;
+  if(anchor.source)return $("body").value===anchor.body;
+  return (!anchor.block||anchor.block.parentElement===notionEditor.doc)&&notionEditor.getValue()===anchor.body;
+}
+function calculatorMarkdown(text){const fence="`".repeat(Math.max(3,...(text.match(/`+/g)||[]).map(x=>x.length+1)));return `${fence}mm-calculation\n${text}\n${fence}`;}
+function insertCalculatorResult(text,anchor){
+  if(!calculatorAnchorLive(anchor)||!parseCalculationText(text))return false;
+  if(!anchor.source)return notionEditor.insertCalculation(text,anchor.block);
+  const body=$("body"),raw=body.value,offset=calculationSourceOffset(raw,anchor.offset),left=raw.slice(0,offset),right=raw.slice(offset);
+  const before=!left?"":left.endsWith("\n\n")?"":left.endsWith("\n")?"\n":"\n\n";
+  const after=right.startsWith("\n\n")?"":right.startsWith("\n")?"\n":"\n\n";
+  const prefix=left+before+calculatorMarkdown(text)+after;body.value=prefix+right;
+  body.setSelectionRange(prefix.length,prefix.length);scheduleSave();return true;
+}
+const calculator=setupCalculator($("calculator-dialog"),{insert:insertCalculatorResult,canInsert:calculatorAnchorLive,onClose:(anchor,reason)=>{if(reason==="inserted"&&anchor&&state.view==="note")requestAnimationFrame(()=>{if(anchor.source)$("body").focus({preventScroll:true});else notionEditor.doc.focus({preventScroll:true});});}});
+function openCalculator(range=undefined){if(state.unlocked)calculator.open(captureCalculatorAnchor(range));}
+$("open-calculator").addEventListener("pointerdown",event=>event.preventDefault());
+$("open-calculator").addEventListener("click",()=>openCalculator());
+$("open-global-search")?.addEventListener("click",()=>openVaultSearch());
+$("body").addEventListener("paste",event=>{const text=parseCalculationText(event.clipboardData?.getData("text/plain"));if(!text||!state.sourceMode)return;event.preventDefault();const anchor=captureCalculatorAnchor();try{if(!insertCalculatorResult(text,anchor))throw new Error("Select an editable note first.");}catch(error){status(error.message,true);}});
+
+function insertEditorTool(kind,range){
+  if(!state.note||state.note.locked||state.note.trashed||!state.unlocked)return;
+  if(kind==="calculator")openCalculator(range);
+  else if(kind==="drawing")void run(()=>showDrawing(captureDrawingDraft(range)));
+  else if(kind==="mindmap")openMindCreate(true,range);
+  else if(kind==="attachment"){try{attachmentPlacement=stableAttachmentPoint(range);if(!attachmentPlacement)throw new Error("Open an editable note first.");$("attachment-file").click();}catch(error){status(error.message,true);}}
+}
 
 function status(message, error = false) {
   $("status").textContent = message;
@@ -205,6 +354,7 @@ function gateError(message) {
 }
 
 function showGate({exists, authenticated = state.accountAuthenticated, message = ""}) {
+  printPreview.close(true);
   const hadAccount = state.accountAuthenticated;
   state.accountAuthenticated = authenticated;
   if (!authenticated) renderProfileAvatar("");
@@ -220,6 +370,7 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   if (!authenticated && message) $("google-gate-status").textContent = message;
   state.unlocked = false;
   state.session++;
+  calculator.reset();
   state.saving = null;
   state.fieldWrites = Promise.resolve();
   state.history = [];
@@ -256,7 +407,7 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   state.positions = {};
   state.positionWrites.clear();
   stopVoiceDictation();
-  for (const dlg of ["draw-dialog", "create-dialog", "cmd-dialog", "template-dialog", "path-dialog", "history-dialog", "relations-dialog", "search-dialog", "agent-dialog", "study-dialog", "timer-dialog", "mind-create-dialog", "reminder-dialog", "share-dialog", "transfer-dialog", "a11y-dialog", "onboarding-dialog", "bibtex-dialog", "clipper-dialog", "feedback-dialog", "ai-panel", "recovery-dialog", "note-lock-dialog", "mirror-dialog", "note-cover-dialog"]) {
+  for (const dlg of ["draw-dialog", "create-dialog", "folder-dialog", "cmd-dialog", "template-dialog", "path-dialog", "history-dialog", "relations-dialog", "search-dialog", "agent-dialog", "study-dialog", "timer-dialog", "mind-create-dialog", "reminder-dialog", "share-dialog", "transfer-dialog", "import-choice-dialog", "a11y-dialog", "onboarding-dialog", "bibtex-dialog", "clipper-dialog", "feedback-dialog", "ai-panel", "recovery-dialog", "note-lock-dialog", "mirror-dialog", "note-cover-dialog"]) {
     if ($(dlg)?.open) $(dlg).close();
   }
   if ($("account-dialog").open) $("account-dialog").close();
@@ -273,6 +424,8 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("notes").replaceChildren();
   $("pinned-notes").replaceChildren();
   $("pinned-section").hidden = true;
+  $("tag-filters").open = false;
+  $("tag-filters").hidden = true;
   $("filters").replaceChildren();
   $("graph-count").textContent = "";
   $("mind-items").replaceChildren();
@@ -291,9 +444,14 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("manual-graph").setAttribute("aria-pressed", "false");
   graph.clear();
   $("graph-list").replaceChildren();
-  $("graph-search").value = "";
   $("search-results-status").textContent = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""));
+  $("graph-group-chips").replaceChildren();
+  delete $("graph-group-chips").dataset.groups;
+  $("graph-legend").hidden = true;
+  $("graph-item-preview").textContent = $("graph-item-title").textContent = "";
+  $("graph-related").replaceChildren();
+  delete $("graph-related").dataset.links;
+  $("graph-inspector").hidden = true;
   $("search-results").replaceChildren();
   $("vault-query").value = "";
   $("history-diff").replaceChildren();
@@ -428,6 +586,43 @@ function renderOutline() {
   }));
 }
 
+// Resolve labels by the backend's exact reference-to-ID mapping. Never guess by
+// basename: two imported folders can contain identically named notes. Historical
+// aliases and paths remain valid destinations; a rename only changes the label.
+function liveNoteLinkLabel(kind, ref, label) {
+  if (!state.note || state.note.trashed || state.trash || !ref) return label;
+  const raw = ref.trim(), unescaped = raw.replace(/\\([() ])/g, "$1");
+  const hash = unescaped.indexOf("#");
+  const path = hash < 0 ? unescaped : unescaped.slice(0, hash);
+  const heading = hash < 0 ? "" : unescaped.slice(hash);
+  if (!path) return label;
+  const links = state.note.links || {};
+  const id = links[kind + ":" + raw] || links[kind + ":" + unescaped] ||
+    (kind === "wiki" && links["wiki:" + path]);
+  // The ID may be embedded directly (new stable-ID links), but all ambiguous
+  // title/path references must have been resolved by the backend.
+  const stableId = /^xotira:([0-9a-f]{32})$/i.exec(path)?.[1];
+  const target = state.data.nodes.find(n => n.id === (id || stableId));
+  if (!target || target.trashed || target.storage_only || target.storageOnly || typeof target.title !== "string") return label;
+  const decode = value => kind === "md" ? decodeLinkPart(value) : value;
+  const base = decode(path).split("/").at(-1).replace(/\.md$/i, "");
+  const knownNames = [target.title, ...(target.aliases || [])];
+  const names = knownNames.map(formatTitle);
+  if(stableId && kind === "wiki" && knownNames.some(name=>name.replace(/[\[\]|\r\n]/g," ").trim()===label)) return target.title;
+  const normalized = formatTitle(label);
+  const isDefaultWiki = kind === "wiki" && label === ref;
+  const oldName = names.includes(normalized);
+  const isPathLabel = label === ref || label === decode(path) || (label === base && names.includes(formatTitle(base)));
+  // Preserve custom labels and unchanged path labels. A path is an address, not
+  // a title; when its basename is a former title, show the new title instead.
+  if (isDefaultWiki || isPathLabel) {
+    if (base === target.title || (stableId && label === target.title)) return label;
+    return target.title + (kind === "wiki" ? heading : "");
+  }
+  if (oldName && label !== target.title) return target.title;
+  return label;
+}
+
 async function openInlineReference(kind, ref) {
   const raw = (ref || "").trim();
   if (!raw) return;
@@ -480,7 +675,7 @@ async function openInlineReference(kind, ref) {
   if (fileMatch) { await openFile(fileMatch.noteId, fileMatch); return; }
 
   // 3. Only create a new note for simple non-path wikilinks (never spawn blank notes for unresolved folder paths!)
-  if (kind === "wiki" && noHeading && !noHeading.includes("/")) {
+  if (kind === "wiki" && noHeading && !noHeading.includes("/") && !/^(?:xotira|attachment):/i.test(path)) {
     const [id] = await newNotes([{title: noHeading}]);
     await openNote(id, true, "note");
   } else {
@@ -490,7 +685,7 @@ async function openInlineReference(kind, ref) {
 
 function resolveEmbeddedImage(src, alt) {
   const m = (src || "").match(/^attachment:([0-9a-f]{32})$/);
-  const file = m && (state.note?.attachments || []).find(f => f.id === m[1]);
+  const file = m && (state.note?.attachments || []).find(f => f.id === m[1] && !f.trashed);
   if (!file) return document.createTextNode(alt || src);
   return imageControl({...file, noteId: file.noteId || state.note.id}, alt || file.name);
 }
@@ -559,11 +754,64 @@ function draggableFile(control, file, noteId = file.noteId) {
   return makeTrashDraggable(control, {kind: "file", id: file.id, noteId});
 }
 
+function activeGraphData(data, removed = new Set()) {
+  const excluded = new Set(removed);
+  for (const note of data.nodes || []) if (note.trashed || note.storageOnly || note.storage_only) excluded.add(note.id);
+  const nodes = (data.nodes || []).filter(note => !excluded.has(note.id));
+  // Managed attachments can belong to storage-only notes omitted from graph.nodes.
+  const lockedOwners = new Set(nodes.filter(note=>note.locked).map(note=>note.id));
+  const files = (data.files || []).filter(file => !file.trashed && !excluded.has(file.id) && !excluded.has(file.noteId) && !lockedOwners.has(file.noteId));
+  const ids = new Set([...nodes, ...files].map(item => item.id));
+  const owners = new Set(nodes.filter(n => !n.locked).map(n => n.id));
+  const edges = [], pairs = new Map();
+  const add = (a,b) => {
+    if(a===b || !ids.has(a) || !ids.has(b)) return;
+    if(!pairs.has(a)) pairs.set(a,new Set());
+    if(!pairs.get(a).has(b)){pairs.get(a).add(b);edges.push([a,b]);}
+  };
+  for(const [a,b] of data.edges || []) add(a,b);
+  // Typed relationships also belong in the graph, even if an older snapshot
+  // lacks the corresponding Markdown edge.
+  for(const r of data.relationships || []) if(owners.has(r.source)) add(r.source,r.target);
+  for(const file of files) if(owners.has(file.noteId)) add(file.noteId,file.id);
+  return {...data, nodes, files, edges,
+    hits: (data.hits || []).filter(id => ids.has(id)),
+    positions: Object.fromEntries(Object.entries(data.positions || {}).filter(([id]) => ids.has(id))),
+    relationships: (data.relationships || []).filter(r => ids.has(r.source) && ids.has(r.target)),
+  };
+}
+
+function invalidateTrashedItems(ids) {
+  // A request started before a successful move must not resurrect its old snapshot.
+  ++state.refreshSequence;
+  ++state.fileSequence;
+  ++state.openSequence;
+  const removed = new Set(ids);
+  for (const file of [...(state.data.files || []), ...state.files]) {
+    if (removed.has(file.noteId)) removed.add(file.id);
+  }
+  state.files = state.files.filter(file => !file.trashed && !removed.has(file.id) && !removed.has(file.noteId));
+  if (!state.trash) state.data = activeGraphData(state.data, removed);
+  if (removed.has(state.graphFocusId)) {
+    state.graphFocusId = null;
+    state.focused = false;
+  }
+  if (removed.has(state.note?.id)) state.focused = false;
+  for (const id of removed) { state.positionWrites.delete(id); delete state.positions[id]; }
+  // Graph renderer also clears obsolete hit targets, selection and paths.
+  renderGraph();
+  if (state.library === "files") renderFileLibrary();
+}
+
 function renderGraph() {
   const {nodes, files = [], edges, hits} = state.data;
   const searchOn = Boolean($("search").value.trim());
   const allTags = [...new Set(nodes.flatMap(note => note.tags))].sort((a, b) => a.localeCompare(b));
   if (state.tag && !allTags.includes(state.tag)) state.tag = null;
+  $("tag-filters").hidden = !allTags.length;
+  const tagLabel = t("prop-tags-lbl");
+  $("tag-filter-label").textContent = state.tag ? `${tagLabel} · #${state.tag}` : tagLabel;
+  if (state.tag) $("tag-filters").open = true;
   $("filters").replaceChildren(...allTags.map(tag => (
     button("#" + tag, () => { state.tag = state.tag === tag ? null : tag; renderGraph(); }, {pressed: state.tag === tag})
   )));
@@ -588,7 +836,7 @@ function renderGraph() {
   $("list-heading").textContent = state.trash ? t("trash") : t("list-heading");
   $("trash").setAttribute("aria-pressed", String(state.trash));
   $("trash").textContent = state.trash ? t("list-heading") : t("trash");
-  $("create-note").hidden = state.trash;
+  $("create-note").hidden = $("create-folder").hidden = state.trash;
   $("empty-trash").hidden = state.library === "files" || !state.trash;
   $("empty-trash").disabled = nodes.length + files.length === 0;
   $("show-files").disabled = state.trash;
@@ -603,15 +851,25 @@ function renderGraph() {
     item.append(makeTrashDraggable(control, {kind: "note", id: note.id}));
     return item;
   }, visiblePath, state.folders, searchOn || Boolean(state.tag), state.trash ? null : (header, notes, key) => {
-    if (notes.length && !notes.some(note => note.locked)) makeTrashDraggable(header, {kind: "folder", id: key, title: header.textContent, ids: notes.map(note => note.id)});
-  });
+    const title = header.querySelector(".folder-name").textContent;
+    if (!notes.some(note => note.locked)) makeTrashDraggable(header, {kind: "folder", id: key, title, ids: notes.map(note => note.id)});
+    const actions = document.createElement("button");
+    actions.type = "button"; actions.className = "folder-menu-button";
+    actions.textContent = "⋯"; actions.title = "Folder actions";
+    actions.setAttribute("aria-label", `Folder actions: ${title}`);
+    actions.addEventListener("click", event => { event.preventDefault(); event.stopPropagation(); openFolderManager(key); });
+    actions.addEventListener("pointerdown", event => event.stopPropagation());
+    header.append(actions);
+    header.addEventListener("contextmenu", event => {event.preventDefault(); openFolderManager(key);});
+  }, !state.trash && !searchOn && !state.tag ? state.data.folders || [] : []);
   const trashFiles = state.trash ? files.filter(file => !searchOn || hitIds.has(file.id)) : [];
   if (trashFiles.length) $("notes").append(...trashFiles.map(file => fileRow(file, file.noteId, file.noteTitle)));
-  if (!visible.length && !trashFiles.length) {
+  if (!visible.length && !trashFiles.length && (state.trash || searchOn || state.tag || !state.data.folders?.length)) {
     $("notes").append(emptyItem(nodes.length ? "No results" : state.trash ? "Trash is empty" : "No notes yet"));
   }
 
   if (!state.trash) dbView.setData(visible, edges, state.view === "db", nodes);
+  else dbView.setData([], [], state.view === "db");
   renderReminders();
 
   if (state.graphData !== state.data) {
@@ -625,25 +883,44 @@ function renderGraph() {
   const neighbors = state.focused && validOrigin ? neighborhood(edges, selected, Number($("depth").value)) : null;
   const foundNotes = new Set(visible.map(note => note.id));
   const fileByParents = new Set(edges.filter(([from]) => foundNotes.has(from)).map(([, to]) => to));
+  const notesById = new Map(nodes.map(note => [note.id, note]));
+  // A visible owned file must have its parent as context even when only the
+  // attachment matches search, or a cross-reference is inside focus depth.
+  const ownerAllowed = file => !notesById.has(file.noteId) || !state.tag || notesById.get(file.noteId).tags.includes(state.tag);
+  const matchingFileRecords = state.showMapFiles ? files.filter(file => ownerAllowed(file) &&
+    ((!searchOn && !state.tag) || (searchOn && hitIds.has(file.id)) || fileByParents.has(file.id)) &&
+    (!neighbors || neighbors.has(file.id))) : [];
+  const contextOwners = new Set(matchingFileRecords.map(file => file.noteId).filter(id => notesById.has(id)));
+  const graphNotes = nodes.filter(note => (foundNotes.has(note.id) && (!neighbors || neighbors.has(note.id))) || contextOwners.has(note.id));
   const stampTopic = item => {
     const topic = state.graphTopics.get(item.id);
-    return {...item, group: topic?.key, topicAnchor: topic?.anchor, topicLabel: topic?.label};
+    const note = item.kind === "file" ? notesById.get(item.noteId) : item;
+    const nodeColor = item.kind === "file" ? "" : noteFields(item).graphColor;
+    if (state.graphGrouping === "folder") {
+      const parts = (note?.path || "").split("/");
+      const folder = [note?.source, parts.length > 1 ? parts[0] : ""].filter(Boolean).join(" / ");
+      return {...item, nodeColor, group: "folder:" + folder, topicAnchor: Boolean(note?.pinned), groupPath: folder,
+        topicLabel: (parts.length > 1 ? parts[0] : note?.source) || "Workspace"};
+    }
+    if (state.graphGrouping === "type") {
+      // Owned media must stay in its note's type group; standalone library files retain Files.
+      const type = note ? noteFields(note).type : "file";
+      return {...item, nodeColor, group: "type:" + type, topicAnchor: Boolean(note?.pinned),
+        topicLabel: type === "file" ? "Files" : ENTITY_LABELS[type] || "Notes"};
+    }
+    return {...item, nodeColor, group: topic?.key || "unsorted", topicAnchor: topic?.anchor, topicLabel: topic?.label || "Unsorted"};
   };
-  const matchingFiles = files.filter(file =>
-    (!searchOn && !state.tag) || (searchOn && hitIds.has(file.id) && !state.tag) || fileByParents.has(file.id)
-  ).map(file => stampTopic({id: file.id, noteId: file.noteId, title: file.mapTitle || file.name,
+  const allGroups = new Set([...nodes, ...files.map(file => ({...file, kind: "file"}))].map(item => stampTopic(item).group));
+  const matchingFiles = matchingFileRecords.map(file => stampTopic({id: file.id, noteId: file.noteId, title: file.mapTitle || file.name,
     kind: "file", fileType: fileType(file.name)}));
   const orphanIds = state.graphOrphans ? new Set(orphanNotes(nodes, edges).map(note => note.id)) : null;
   $("graph-orphans").setAttribute("aria-pressed", String(Boolean(orphanIds)));
-  const candidates = state.trash ? [] : [...visible.map(stampTopic), ...(state.showMapFiles ? matchingFiles : [])]
-    .filter(item => (!orphanIds || orphanIds.has(item.id)) && (!neighbors || neighbors.has(item.id)));
-  const groups = new Map(candidates.map(item => [item.group, item.topicLabel]));
-  const orderedGroups = [...groups].sort((a, b) => a[1].localeCompare(b[1], "en"));
+  const candidates = state.trash ? [] : [...graphNotes.map(stampTopic), ...matchingFiles]
+    .filter(item => !orphanIds || orphanIds.has(item.id));
+  const groups = new Map(candidates.map(item => [item.group, item.groupPath || item.topicLabel]));
   if (!groups.has(state.graphGroup)) state.graphGroup = "";
-  $("graph-group").replaceChildren(new Option("All topics", ""),
-    ...orderedGroups.map(([key, label]) => new Option(label, key)));
-  $("graph-group").value = state.graphGroup;
-  const shown = candidates.filter(item => !state.graphGroup || item.group === state.graphGroup || item.id === selected);
+  const selectedOwner = files.find(file=>file.id===selected)?.noteId;
+  const shown = candidates.filter(item => !state.graphGroup || item.group === state.graphGroup || item.id === selected || item.id === selectedOwner);
   state.graphItems = shown;
   const shownIds = new Set(shown.map(item => item.id));
   const shownEdges = edges.filter(([from, to]) => shownIds.has(from) && shownIds.has(to));
@@ -651,13 +928,14 @@ function renderGraph() {
     ...state.positions, ...Object.fromEntries([...state.positionWrites].map(([id, write]) => [id, write.position])),
   } : {};
   const hadPath = Boolean(graph.pathNodes);
-  graph.setData(shown, shownEdges, validOrigin ? selected : null,
-    [...new Set([...state.graphTopics.values()].map(topic => topic.key))], positions);
+  graph.setData(shown, shownEdges, validOrigin ? selected : null, [...allGroups], positions);
+  renderGraphGroups(candidates, groups);
+  renderGraphInspector(shownIds, notesById, edges);
   if (hadPath && !graph.pathNodes) $("path-result").textContent = "";
 
   const fileCount = shown.filter(item => item.kind === "file").length;
   const reduced = graph.visibleCount < shown.length && $("graph-mode").value !== "list";
-  $("graph-count").textContent = `${shown.length - fileCount} notes · ${shownEdges.length} links`
+  $("graph-count").textContent = `${shown.length - fileCount} notes · ${fileCount} files · ${shownEdges.length} links`
     + (reduced ? ` · ${graph.visibleCount} visible nodes` : "");
   if ($("graph-mode").value === "list") renderGraphList();
   $("map-files").setAttribute("aria-pressed", String(state.showMapFiles));
@@ -665,9 +943,6 @@ function renderGraph() {
   $("focus").disabled = !validOrigin;
   $("focus").setAttribute("aria-pressed", String(state.focused && validOrigin));
   $("depth").hidden = !state.focused || !validOrigin;
-  const scopeName = nodes.find(note => note.id === selected)?.title || files.find(file => file.id === selected)?.name;
-  $("graph-scope-note").textContent = state.focused && validOrigin ? scopeName : "";
-  $("graph-scope-note").hidden = !(state.focused && validOrigin);
   $("map-empty").hidden = shown.length > 0;
   $("map-message").textContent = state.trash
     ? (nodes.length || files.length ? "Choose an item from Trash." : "Trash is empty.")
@@ -679,6 +954,139 @@ function renderGraph() {
   updatePinButton();
   updatePickers();
 }
+
+function renderGraphGroups(candidates, groups) {
+  const legend = $("graph-legend");
+  const chips = $("graph-group-chips");
+  legend.hidden = !groups.size;
+  const counts = new Map();
+  for (const item of candidates) counts.set(item.group, (counts.get(item.group) || 0) + 1);
+  const sorted = [...groups].sort(([a, left], [b, right]) => counts.get(b) - counts.get(a) || left.localeCompare(right));
+  const records = [["", "All groups", candidates.length, "var(--accent)"],
+    ...sorted.map(([id, title]) => [id, title, counts.get(id), graph.groupColor(id)])];
+  const key = JSON.stringify([state.graphGroup, records]);
+  if (chips.dataset.groups === key) return;
+  chips.dataset.groups = key;
+  chips.replaceChildren(...records.map(([id, title, count, color]) => {
+    const control = button("", () => {
+      state.graphGroup = state.graphGroup === id ? "" : id;
+      state.graphListLimit = 100;
+      renderGraph();
+      graph.fit();
+      [...chips.children].find(chip => chip.dataset.groupId === id)?.focus({preventScroll: true});
+    }, {pressed: state.graphGroup === id});
+    control.dataset.groupId = id;
+    control.title = title;
+    control.setAttribute("aria-label", `${title} ${count}`);
+    control.style.setProperty("--group-color", color);
+    const label = document.createElement("span");
+    label.textContent = state.graphGrouping === "folder" ? title.split(" / ").at(-1) : title;
+    const quantity = document.createElement("small");
+    quantity.textContent = count;
+    control.append(label, quantity);
+    return control;
+  }));
+}
+
+function renderGraphInspector(shownIds, notes, edges) {
+  const id = state.graphFocusId;
+  const note = shownIds.has(id) && notes.get(id);
+  const file = !note && shownIds.has(id) && state.data.files.find(item => item.id === id);
+  $("graph-inspector").hidden = !(note || file);
+  if (!note && !file) {
+    $("graph-item-title").textContent = $("graph-item-preview").textContent = "";
+    $("graph-related").replaceChildren();
+    delete $("graph-related").dataset.links;
+    return;
+  }
+  const selected = state.graphItems.find(item => item.id === id);
+  const title = note?.title || file.mapTitle || file.name;
+  const type = note ? ENTITY_LABELS[noteFields(note).type] || "Note" : fileLabel(file.name);
+  const preview = note?.locked ? "Unlock this note to read its contents." : note?.preview || file?.noteTitle || "";
+  $("graph-item-kind").textContent = type;
+  const color = note && noteFields(note).graphColor || "";
+  const groupColor = graph.groupColor(selected?.group);
+  $("graph-item-kind").style.setProperty("--group-color", color || groupColor);
+  $("graph-note-colors").hidden = !note || note.locked;
+  $("graph-note-color").value = color || groupColor;
+  $("graph-color-reset").disabled = !color;
+  for (const choice of $("graph-note-swatches").children) {
+    choice.setAttribute("aria-pressed", String(choice.value === color));
+  }
+  $("graph-item-title").textContent = title;
+  $("graph-item-preview").textContent = preview;
+  $("graph-item-preview").hidden = !preview;
+  $("graph-item-open").textContent = note ? "Open note" : "Open file";
+  const connections = new Set();
+  for (const [a, b] of edges) {
+    if (a === id) connections.add(b);
+    if (b === id) connections.add(a);
+  }
+  const names = [...connections].map(id => [id, notes.get(id)?.title]).filter(([, title]) => title);
+  for (const item of state.data.files) {
+    if (connections.has(item.id)) names.push([item.id, item.mapTitle || item.name]);
+  }
+  names.sort((a, b) => a[1].localeCompare(b[1]));
+  $("graph-related-heading").textContent = names.length ? `Connections · ${names.length}` : "Connections";
+  const related = $("graph-related");
+  const linkKey = JSON.stringify([id, names]);
+  if (linkKey === related.dataset.links) return;
+  related.dataset.links = linkKey;
+  related.replaceChildren(...names.slice(0, 16).map(([id, title]) => {
+    const row = document.createElement("li");
+    row.append(button(title, () => inspectGraphItem(id, true), {title}));
+    return row;
+  }));
+  if (!names.length) related.append(emptyItem("No linked items"));
+}
+
+function setGraphNoteColor(color) {
+  const note = state.data.nodes.find(item => item.id === state.graphFocusId);
+  if (note && !note.locked) void run(() => updateNoteFields(note.id, {graphColor: color}));
+}
+
+for (const [name, color] of GRAPH_NOTE_COLORS) {
+  const swatch = button("", () => setGraphNoteColor(color), {title: name});
+  swatch.value = color;
+  swatch.setAttribute("aria-label", name);
+  swatch.style.setProperty("--swatch", color);
+  $("graph-note-swatches").append(swatch);
+}
+$("graph-note-color").addEventListener("change", event => setGraphNoteColor(event.target.value));
+$("graph-color-reset").addEventListener("click", () => setGraphNoteColor(""));
+
+function inspectGraphItem(id, fromSearch = false) {
+  if (!state.unlocked || state.trash) return;
+  if (id && ![...state.data.nodes, ...state.data.files].some(item => item.id === id && !item.trashed)) return;
+  if (!id) {
+    if (!state.graphFocusId) return;
+    state.graphFocusId = null;
+    state.focused = false;
+    graph.focusNode("");
+    renderGraph();
+    graph.fit();
+    return;
+  }
+  if (fromSearch) {
+    state.tag = null;
+    $("search").value = "";
+    state.graphGroup = "";
+    state.graphOrphans = false;
+    if (state.data.files.some(file => file.id === id)) state.showMapFiles = true;
+  }
+  state.graphFocusId = id;
+  renderGraph();
+  graph.resize();
+  syncGraphChrome();
+  if ($("graph-mode").value !== "list") graph.focusNode(id);
+}
+$("graph-inspector-close").addEventListener("click", () => {
+  inspectGraphItem(null);
+  ($("graph").hidden ? $("graph-mode") : $("graph")).focus({preventScroll: true});
+});
+$("graph-item-open").addEventListener("click", () => {
+  if (state.graphFocusId) void run(() => openGraphItem(state.graphFocusId));
+});
 
 function renderGraphList() {
   const selected = state.graphFocusId || state.note?.id;
@@ -697,7 +1105,7 @@ function renderGraphList() {
     const li = document.createElement("li");
     const extra = labels.get(item.id);
     const control = button([item.title, item.topicLabel, extra?.join(", ")].filter(Boolean).join(" · "),
-      () => void run(() => openGraphItem(item.id)));
+      () => inspectGraphItem(item.id));
     const file = state.data.files.find(candidate => candidate.id === item.id);
     li.append(file ? draggableFile(control, file) : makeTrashDraggable(control, {kind: "note", id: item.id}));
     return li;
@@ -711,16 +1119,20 @@ $("graph-list-more").addEventListener("click", () => {
   renderGraphList();
   $("graph-list").children[first]?.querySelector("button")?.focus();
 });
-$("graph-group").addEventListener("change", event => {
-  state.graphGroup = event.target.value;
-  state.graphListLimit = 100;
+$("graph-grouping").addEventListener("change", event => {
+  state.graphGrouping = event.target.value;
+  state.graphGroup = "";
   renderGraph();
+  graph.fit();
 });
 $("graph-mode").addEventListener("change", event => {
   const list = event.target.value === "list";
   $("graph").hidden = list;
   $("graph-list-panel").hidden = !list;
-  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "graph-search", "path-btn", "manual-graph", "relayout"]) {
+  $("graph-help").hidden = list;
+  $("graph-help").textContent = event.target.value === "3d" ? "Drag to orbit · Scroll or pinch to zoom" : "Drag to pan · Scroll or pinch to zoom";
+  $("graph").setAttribute("aria-label", event.target.options[event.target.selectedIndex].text + " knowledge graph");
+  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "path-btn", "manual-graph", "relayout", "zoom-in", "zoom-out", "graph-zoom"]) {
     $(id).hidden = list;
   }
   if (!list) {
@@ -731,6 +1143,7 @@ $("graph-mode").addEventListener("change", event => {
 });
 
 async function openGraphItem(id) {
+  if (!state.unlocked || state.trash || ![...state.data.nodes, ...state.data.files].some(item => item.id === id && !item.trashed)) return;
   state.graphFocusId = null;
   const file = state.data.files.find(item => item.id === id);
   if (file) {
@@ -897,16 +1310,24 @@ window.addEventListener("xotira-lang-change", () => { if (state.unlocked && stat
 async function refresh() {
   const sequence = ++state.refreshSequence;
   const positionRevision = state.positionRevision;
-  const query = new URLSearchParams({q: $("search").value.trim(), trash: state.trash ? "1" : "0"});
+  const trash = state.trash;
+  const query = new URLSearchParams({q: $("search").value.trim(), trash: trash ? "1" : "0"});
   const data = await request(`/graph?${query}`);
-  if (sequence !== state.refreshSequence || !state.unlocked) return;
-  state.data = data;
+  if (sequence !== state.refreshSequence || trash !== state.trash || !state.unlocked) return;
+  state.data = trash ? data : activeGraphData(data);
+  if (!trash && state.graphFocusId && ![...state.data.nodes, ...state.data.files].some(item => item.id === state.graphFocusId)) {
+    state.graphFocusId = null;
+    state.focused = false;
+  }
   viewer.active?.board?.clearUnavailablePreview?.();
   for (const {view} of inlineMindViews.values()) view.active?.board?.clearUnavailablePreview?.();
   if (state.view === "mind") renderMindMaps();
   if (state.view === "home") renderHomeView();
-  if (!state.trash && state.positionRevision === positionRevision) state.positions = data.positions || {};
+  if (!state.trash && state.positionRevision === positionRevision) state.positions = state.data.positions || {};
   renderGraph();
+  refreshRelationshipLabels();
+  notionEditor.refreshLinkLabels();
+  refreshInlineModules();
 }
 
 function renderRelated() {
@@ -957,9 +1378,19 @@ function renderRelated() {
   }));
 }
 
-function fileRow(file, noteId, displayNote = "") {
+function fileRow(file, noteId, displayNote = "", inNoteDetails = false) {
   const item = document.createElement("li");
-  const control = button("", () => void run(() => openFile(noteId, file)), {title: file.name});
+  const control = button("", () => void run(() => {
+    const entry = state.view === "note" && inlineFiles.get(file.id);
+    if (entry?.ribbon) {
+      if (inNoteDetails && state.inspector && overlayPanels.matches) setInspector(false);
+      focusInlineDocument(file.id);
+      entry.card.scrollIntoView({block: "start"});
+      entry.card.querySelector(".note-document-name").focus({preventScroll: true});
+      return;
+    }
+    return openFile(noteId, file);
+  }), {title: file.name});
   const kind = document.createElement("span");
   kind.className = "file-type";
   kind.textContent = fileLabel(file.name);
@@ -976,6 +1407,23 @@ function fileRow(file, noteId, displayNote = "") {
   control.className = "file-entry";
   control.append(kind, copy);
   item.append(draggableFile(control, file, noteId));
+  if(inNoteDetails&&noteId===state.note?.id&&!state.note.locked&&!state.note.trashed&&!file.trashed&&!["mindmap","canvas"].includes(fileType(file.name))){
+    let placement=null;const label=`Move ${file.name} to cursor`;
+    const move=button("↪",()=>void run(()=>placeExistingAttachment(file,placement,true)),{title:label+" — first position the cursor in the note"});
+    move.className="icon-btn note-file-download";move.setAttribute("aria-label",label);
+    move.addEventListener("pointerdown",event=>{event.preventDefault();try{placement=captureAttachmentPoint();}catch(error){placement=null;status(error.message,true);}});item.append(move);
+  }
+  if (inNoteDetails && usesInlineDocument(file.name)) {
+    const label = `Download ${file.name}`;
+    const downloadFile = button("↓", () => void run(async () => {
+      const note = state.note?.id;
+      await download(`/notes/${noteId}/files/${file.id}`, file.name);
+      if (note === state.note?.id && state.inspector && overlayPanels.matches) setInspector(false);
+    }), {title: label});
+    downloadFile.className = "icon-btn note-file-download";
+    downloadFile.setAttribute("aria-label", label);
+    item.append(downloadFile);
+  }
   if (!file.trashed && !state.trash && (state.library === "files" || !state.note?.locked) && (state.library === "files" || !state.note || noteId === state.note.id)) {
     const remove = button("×", () => void run(() => changeFileTrash({...file, noteId}, "move")), {title: `Move ${file.name} to Trash`});
     remove.className = "file-row-remove";
@@ -994,64 +1442,213 @@ function fileRow(file, noteId, displayNote = "") {
 
 function renderFiles() {
   const files = state.note?.attachments || [];
-  $("files").replaceChildren(...files.map(file => fileRow(file, file.noteId || state.note.id)));
+  $("files").replaceChildren(...files.map(file => fileRow(file, file.noteId || state.note.id, "", true)));
   if (!files.length) $("files").append(emptyItem("None"));
   $("note-attachments").textContent = files.length ? `Attachments · ${files.length}` : "Attachments";
   renderInlineMindMaps();
   renderInlineFiles();
 }
 
-// One read-only preview at a time: authenticated local requests, no public URLs.
-let inlineFile = null;
-function closeInlineFile() {
-  inlineFile?.view.close();
-  inlineFile = null;
+// A focused document lends its controls to the note's shared ribbon.
+const inlineFiles = new Map();
+let focusedDocument = null;
+const ribbonTabs = [...$("note-ribbon").querySelectorAll("[data-ribbon-tab]")];
+
+function openRibbonTab(tab, focus = false) {
+  $("note-ribbon").dataset.ribbonActive = tab;
+  for (const menu of $("note-ribbon").querySelectorAll(".material-menu[open]")) menu.open = false;
+  for (const control of ribbonTabs) {
+    const selected = control.dataset.ribbonTab === tab;
+    control.setAttribute("aria-selected", String(selected));
+    control.tabIndex = selected ? 0 : -1;
+    $(control.getAttribute("aria-controls")).hidden = !selected;
+    if (selected && focus) control.focus();
+  }
 }
-function renderInlineFiles(openId = null) {
-  const section = $("note-inline-files"), list = $("inline-file-list");
+
+for (const [index, control] of ribbonTabs.entries()) {
+  control.addEventListener("click", () => openRibbonTab(control.dataset.ribbonTab));
+  control.addEventListener("keydown", event => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? ribbonTabs.length - 1 :
+      (index + step + ribbonTabs.length) % ribbonTabs.length;
+    openRibbonTab(ribbonTabs[next].dataset.ribbonTab, true);
+  });
+}
+
+for (const [control, action] of Object.entries({
+  "ribbon-drawing": "draw-note",
+  "ribbon-width": "note-width", "ribbon-history": "note-history", "ribbon-source": "toggle-source",
+  "ribbon-export-word": "word-export", "ribbon-export-pdf": "print-note",
+})) {
+  $(control).addEventListener("click", () => {
+    $(action).click();
+    if ($(control).hasAttribute("aria-pressed")) $(control).setAttribute("aria-pressed", $(action).getAttribute("aria-pressed"));
+  });
+}
+
+function focusInlineDocument(id) {
+  const entry = inlineFiles.get(id);
+  const current = entry?.ribbon || null;
+  if (focusedDocument === current) return;
+  focusedDocument = current;
+  $("note-ribbon").toggleAttribute("data-document-focused",Boolean(current));
+  $("note-document-tools").replaceChildren(...(current ? [current] : []));
+}
+
+for (const type of ["pointerdown", "focusin"]) {
+  $("reading-panel").addEventListener(type, event => {
+    if (!event.target.closest(".note-page")) return;
+    const card = event.target.closest(".note-document-block");
+    // Accessory controls can retain the active document, including the attach picker.
+    if (card || event.target.closest(".notion-doc, #body, #title")) focusInlineDocument(card?.dataset.fileId);
+  }, true);
+}
+
+function closeInlineFile(id) {
+  for (const [fileId, {view, card, ribbon}] of inlineFiles) {
+    if (id && fileId !== id) continue;
+    inlineFiles.delete(fileId);
+    if (focusedDocument === ribbon && ribbon) focusInlineDocument();
+    view.close();
+    card.querySelector(".note-file-toggle")?.setAttribute("aria-expanded", "false");
+    card.querySelector(".note-file-reader")?.remove();
+  }
+}
+
+function noteFileCard(file, note, embedded = false, unplaced = false) {
+  const card = document.createElement("article");
+  card.className = embedded ? "note-document-block" : "note-file-card";
+  card.dataset.fileId = file.id;
+  card.dataset.fileName = file.name;
+  const row = document.createElement("div");
+  row.className = embedded ? "note-document-heading" : "note-file-row";
+  const owner = file.noteId || note.id;
+  const canEdit = !note.trashed && !note.locked && !file.managed;
+  const open = () => {
+    if (inlineFiles.has(file.id)) return;
+    if (!embedded) toggle.setAttribute("aria-expanded", "true");
+    const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
+    const reader = document.createElement("div"), edits = document.createElement("div");
+    const ribbon = embedded ? document.createElement("div") : null;
+    reader.className = "note-file-reader";
+    heading.className = "sr-only";
+    tools.className = "viewer-tools";
+    body.className = embedded ? "note-document-content" : "viewer-content note-file-preview";
+    edits.className = "viewer-tools note-file-edits";
+    if (ribbon) {
+      ribbon.className = "inline-document-ribbon";
+      ribbon.append(edits, tools);
+    } else reader.append(edits, tools);
+    reader.append(heading, body);
+    for (const type of ["keydown", "keyup", "input", "beforeinput", "paste", "cut", "drop"]) {
+      reader.addEventListener(type, event => event.stopPropagation());
+    }
+    card.append(reader);
+    const view = new FileViewer(body, tools, heading, request, openCanvasReference, {
+      ...mindMapActions, editHost: edits, inlineDocument: embedded,
+      onAttachmentEdit: () => { invalidateImage(file.id); status("Edits saved to the vault."); },
+    });
+    inlineFiles.set(file.id, {noteId: note.id, owner, canEdit, card, view, ribbon});
+    void view.open(owner, file, canEdit);
+  };
+  const toggle = button(file.name, embedded ? () => focusInlineDocument(file.id) : () => void run(async () => {
+    const active = inlineFiles.get(file.id);
+    if (active) {
+      await active.view.flush();
+      closeInlineFile(file.id);
+    } else open();
+  }));
+  if (embedded) {
+    toggle.className = "note-document-name";
+    if (canEdit && owner === note.id) draggableFile(toggle, file, owner);
+    row.append(toggle);
+    if(unplaced&&canEdit&&owner===note.id){let placement=null;const place=button("Place in note",()=>void run(()=>placeExistingAttachment(file,placement)),{title:"Place this existing file at the remembered note position"});place.addEventListener("pointerdown",event=>{event.preventDefault();placement=captureAttachmentPoint();});row.append(place);}
+    card.append(row);
+    open();
+    return card;
+  }
+  toggle.className = "note-file-toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.setAttribute("aria-label", file.name);
+  const save = button("↓", () => void run(() => download(`/notes/${owner}/files/${file.id}`, file.name)), {title: "Download " + file.name});
+  save.className = "icon-btn note-file-download";
+  save.setAttribute("aria-label", "Download " + file.name);
+  const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
+  remove.className = "note-file-remove";
+  const menu = document.createElement("details"), more = document.createElement("summary"), actions = document.createElement("div");
+  menu.className = "menu note-file-menu";
+  menu.hidden = owner !== note.id;
+  more.className = "icon-btn";
+  more.textContent = "···";
+  more.setAttribute("aria-label", "Attachment actions");
+  actions.className = "dropdown";
+  actions.append(remove);
+  menu.append(more, actions);
+  row.append(toggle, save, menu);
+  if(unplaced&&canEdit&&owner===note.id){let placement=null;const place=button("Place in note",()=>void run(()=>placeExistingAttachment(file,placement)),{title:"Place this existing file at the remembered note position"});place.addEventListener("pointerdown",event=>{event.preventDefault();placement=captureAttachmentPoint();});row.append(place);}
+  card.append(row);
+  return card;
+}
+
+function syncInlineFileList(list, files, note, embedded) {
+  const wanted = new Set(files.map(file => file.id));
+  const existing = new Map([...list.children].map(card => [card.dataset.fileId, card]));
+  for (const id of existing.keys()) if (!wanted.has(id)) closeInlineFile(id);
+  const cards = files.map(file => existing.get(file.id) || noteFileCard(file, note, embedded, true));
+  if (cards.length !== list.children.length || cards.some((card, index) => card !== list.children[index])) list.replaceChildren(...cards);
+}
+
+function renderInlineFiles() {
+  const section = $("note-inline-files"), list = $("inline-file-list"), legacy = $("note-legacy-documents");
   const note = state.note;
   const files = !note || note.trashed || note.locked || state.trash || !state.unlocked ? [] :
-    note.attachments.filter(file => !file.trashed && fileType(file.name) !== "mindmap" && fileType(file.name) !== "canvas");
-  if (inlineFile && (inlineFile.noteId !== note?.id || !files.some(file => file.id === inlineFile.id))) closeInlineFile();
-  section.hidden = !files.length;
-  $("inline-file-count").textContent = String(files.length);
-  const existing = Array.from(list.children);
-  if (!openId && list.dataset.noteId === (note?.id || "") && existing.length === files.length &&
-      existing.every((card, index) => card.dataset.fileId === files[index].id &&
-        card.dataset.fileName === files[index].name &&
-        (card.querySelector(".note-file-toggle").getAttribute("aria-expanded") === "true") === (inlineFile?.id === files[index].id))) return;
-  list.dataset.noteId = note?.id || "";
-  const cards = files.map(file => {
-    if (inlineFile?.id === file.id) return inlineFile.card;
-    const card = document.createElement("article");
-    card.className = "note-file-card";
-    card.dataset.fileId = file.id;
-    card.dataset.fileName = file.name;
-    const row = document.createElement("div"); row.className = "note-file-row";
-    const toggle = button(file.name, () => {
-      if (inlineFile?.id === file.id) { closeInlineFile(); renderInlineFiles(); return; }
-      closeInlineFile(); renderInlineFiles(file.id);
-    });
-    toggle.className = "note-file-toggle"; toggle.setAttribute("aria-expanded", "false");
-    const expand = button("Open full", () => void run(() => openFile(file.noteId || note.id, file, note.id)));
-    const save = button("Download", () => void run(() => download(`/notes/${file.noteId || note.id}/files/${file.id}`, file.name)));
-    const owner = file.noteId || note.id;
-    const remove = button("Move to Trash", () => void run(() => changeFileTrash({...file, noteId: owner}, "move")), {title: `Move ${file.name} to Trash`});
-    remove.className = "note-file-remove";
-    if (owner !== note.id) remove.hidden = true; // A referenced file belongs to another note.
-    row.append(toggle, expand, save, remove); card.append(row);
-    if (file.id === openId) {
-      toggle.setAttribute("aria-expanded", "true");
-      const heading = document.createElement("span"), tools = document.createElement("div"), body = document.createElement("div");
-      heading.className = "sr-only"; tools.className = "viewer-tools"; body.className = "viewer-content note-file-preview";
-      card.append(heading, tools, body);
-      const view = new FileViewer(body, tools, heading, request, openCanvasReference, mindMapActions);
-      inlineFile = {id: file.id, noteId: note.id, card, view};
-      void view.open(file.noteId || note.id, file, false);
+    note.attachments.filter(file => !file.trashed && !["mindmap", "canvas"].includes(fileType(file.name)));
+  const byId = new Map(files.map(file => [file.id, file]));
+  const trashed = new Set(note?.trashedAttachmentIds);
+  for (const [id, entry] of inlineFiles) {
+    if (entry.noteId !== note?.id || !byId.has(id) || !entry.card.isConnected || state.sourceMode) closeInlineFile(id);
+  }
+  const anchored = new Set();
+  if (!state.sourceMode) {
+    for(const slot of notionEditor.doc.querySelectorAll(".n-img-slot")){
+      const id=slot.dataset.imgSrc?.match(/^attachment:([0-9a-f]{32})$/)?.[1];slot.hidden=trashed.has(id);
+      if(byId.has(id))anchored.add(id);if(slot.hidden)slot.replaceChildren();
     }
-    return card;
-  });
-  list.replaceChildren(...cards);
+    for (const slot of notionEditor.doc.querySelectorAll(".n-file-slot")) {
+      const file = byId.get(slot.dataset.fileId);
+      if (file && !anchored.has(file.id)) {
+        anchored.add(file.id);
+        slot.hidden = false;
+        if (slot.firstElementChild?.dataset.fileId !== file.id ||
+            (usesInlineDocument(file.name) && !inlineFiles.has(file.id))) {
+          closeInlineFile(file.id);
+          for (const list of [legacy, $("inline-file-list")]) {
+            [...list.children].find(card => card.dataset.fileId === file.id)?.remove();
+          }
+          slot.replaceChildren(noteFileCard(file, note, usesInlineDocument(file.name)));
+        }
+      } else if (file) {
+        slot.hidden = true;
+      } else {
+        slot.hidden = trashed.has(slot.dataset.fileId);
+        if (slot.hidden) slot.replaceChildren();
+        else if (slot.firstElementChild || !slot.textContent) {
+          slot.replaceChildren(document.createTextNode(`${slot.dataset.fileName} · File unavailable`));
+        }
+      }
+    }
+  }
+  const remaining = files.filter(file => !anchored.has(file.id));
+  const documents = state.sourceMode ? [] : remaining.filter(file => usesInlineDocument(file.name));
+  const others = remaining.filter(file => !usesInlineDocument(file.name) || state.sourceMode);
+  legacy.hidden = !documents.length;
+  section.hidden = !others.length;
+  $("inline-file-count").textContent = String(others.length);
+  syncInlineFileList(legacy, documents, note, true);
+  syncInlineFileList(list, others, note, false);
 }
 
 function createInlineMindView(file, noteId) {
@@ -1118,7 +1715,7 @@ async function refreshFiles() {
   const sequence = ++state.fileSequence;
   const {files} = await request("/files");
   if (!state.unlocked || sequence !== state.fileSequence) return;
-  state.files = files;
+  state.files = files.filter(file => !file.trashed);
   renderFileLibrary();
 }
 
@@ -1137,41 +1734,62 @@ function updatePickers() {
   $("attachment-file").disabled = !state.note || state.note.trashed || Boolean(state.upload);
 
   $("library-file-input").disabled = Boolean(state.upload);
-  $("folder-input").disabled = Boolean(state.upload);
+  if (!importBusy) $("folder-input").disabled = Boolean(state.upload);
   $("menu-folder").disabled = Boolean(state.upload);
+  for (const id of ["import-zip", "settings-import-zip", "settings-import-folder", "settings-import-files", "folder-picker"]) $(id).disabled = Boolean(state.upload);
   $("map-import").disabled = Boolean(state.upload);
   $("library-picker-context").textContent = state.note && !state.note.trashed
     ? `“${state.note.title}” as the parent note` : "To a new note";
 }
 
+function leaveTrash() {
+  if (!state.trash) return;
+  state.trash = false;
+  state.tag = null;
+  state.data = {nodes: [], files: [], edges: [], hits: []};
+  if (state.note?.trashed) clearEditor();
+  renderGraph();
+  void run(refresh);
+}
+
+function closeNoteNavigation() {
+  document.querySelector(".mm-document-find")?._close(false);
+  document.getElementById("mm-note-outline")?.remove();
+  $("note-view-outline")?.setAttribute("aria-expanded", "false");
+}
+
 function setView(view) {
+  if (view !== state.view) closeNoteNavigation();
+  if (view === "db" || view === "home" || view === "mind") leaveTrash();
   if (view !== "note") stopVoiceDictation();
   ++state.openSequence;
   state.view = view;
+  const formatHost = $(view === "file" ? "editor-format-file" : "editor-format-home");
+  const formatControls = $("editor-format-controls");
+  if (formatControls.parentElement !== formatHost) {
+    notionEditor.resetFontRange();
+    formatHost.append(formatControls);
+  }
+  syncEditingControls();
   if (VIEW_FEATURES[view]) track(VIEW_FEATURES[view]);
   if (view === "note" && state.note) restoreInlineMindMap(state.note.id);
-  if (["note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
+  if (["map", "note", "file", "mind", "db"].includes(view) && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
     state.sidebar = false;
     $("workspace").classList.add("sidebar-closed");
     $("toggle-sidebar").setAttribute("aria-pressed", "false");
   }
-  const splitActive = state.split && (view === "map" || view === "note") && Boolean(state.note);
-  document.querySelector(".stage")?.classList.toggle("is-split", splitActive);
-  $("toggle-split")?.setAttribute("aria-pressed", String(state.split));
   $("home-panel").hidden = view !== "home";
   $("nav-home").setAttribute("aria-pressed", String(view === "home"));
-  $("map-panel").hidden = !splitActive && view !== "map";
+  $("map-panel").hidden = view !== "map";
   $("db-panel").hidden = view !== "db";
   $("mind-library").hidden = view !== "mind";
-  $("reading-panel").hidden = !splitActive && view !== "note";
-  if ($("reading-panel").hidden && inlineFile) { closeInlineFile(); renderInlineFiles(); }
+  $("reading-panel").hidden = view !== "note";
   $("viewer-panel").hidden = view !== "file";
-  $("tab-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
-  $("nav-map").setAttribute("aria-pressed", String(view === "map" || splitActive));
+  $("tab-map").setAttribute("aria-pressed", String(view === "map"));
+  $("nav-map").setAttribute("aria-pressed", String(view === "map"));
   $("nav-mind").setAttribute("aria-pressed", String(view === "mind"));
-  $("tab-db").setAttribute("aria-pressed", String(view === "db"));
   syncPlanningNav();
-  if (view === "map" || splitActive) { graph.resize(); graph.startLoop(); }
+  if (view === "map") { renderGraph(); graph.resize(); graph.startLoop(); if (state.unlocked && !state.trash) void run(refresh); }
   if (view === "home") renderHomeView();
   if (view === "db") dbView.render();
   if (view === "mind") renderMindMaps();
@@ -1197,6 +1815,7 @@ function renderTabs() {
   $("viewer-note").hidden = returnNote || Boolean(viewer.active?.file.managed);
   $("note-mind-new").disabled = !state.note || state.note.trashed || Boolean(state.note.locked);
   $("viewer-download").hidden = Boolean(mapFile && viewer.active.board);
+  $("viewer-print").hidden = !printableFile(viewer.active);
   $("viewer-trash").hidden = !viewer.active || Boolean(mapFile) || state.trash || viewer.active.file.trashed === true;
   const hasDrawing = Boolean(viewer.active?.file.drawing) && !state.trash;
   const editDrawing = $("viewer-draw-edit"), deleteDrawing = $("viewer-draw-delete");
@@ -1267,17 +1886,15 @@ function renderMindMaps() {
 async function openMindMaps() {
   await viewer.flush();
   setLibrary("notes");
-  if (state.trash) {
-    state.trash = false;
-    await refresh();
-  }
   setView("mind");
 }
 
 let mapOwner = null;
-function openMindCreate(attach = false) {
+let mindPlacement=null;
+function openMindCreate(attach = false,range=undefined) {
   if (!state.unlocked) return;
   mapOwner = state.note && !state.note.trashed && !state.note.locked ? state.note.id : null;
+  mindPlacement=attach&&mapOwner?{noteId:mapOwner,session:state.session,range:range===undefined?notionEditor.captureBlockRange():range}:null;
   $("mind-title").value = "";
   $("mind-attach").checked = Boolean(attach && mapOwner);
   $("mind-attach-label").hidden = !mapOwner;
@@ -1295,7 +1912,11 @@ async function createMindMap(payload) {
     state.note.attachments.push(file);
     if (state.sourceMode) setSourceMode(false);
     renderFiles();
-    notionEditor.emit();
+    if(mindPlacement?.noteId===file.noteId&&mindPlacement.session===state.session&&mindPlacement.range&&notionEditor.doc.contains(mindPlacement.range.endContainer)){
+      const slot=notionEditor.doc.querySelector(`.n-mind-slot[data-map-id="${file.id}"]`);let anchor=mindPlacement.range.endContainer;while(anchor&&anchor.parentNode!==notionEditor.doc)anchor=anchor.parentNode;
+      if(slot&&anchor&&slot!==anchor)anchor.after(slot);
+    }
+    mindPlacement=null;notionEditor.emit();
     setView("note");
     inlineMindViews.get(file.id)?.expand.scrollIntoView({block: "nearest"});
     void run(refresh);
@@ -1428,14 +2049,22 @@ async function moveGraphItem(id, position) {
   finally { if (state.positionWrites.get(id) === write) state.positionWrites.delete(id); }
 }
 
+function syncEditingControls() {
+  const disabled = state.view !== "file" && (state.sourceMode || Boolean(state.note?.trashed || state.note?.locked));
+  $("font-size-select").disabled = disabled;
+  for (const control of document.querySelectorAll("[data-note-format]")) control.disabled = disabled;
+}
+
 function setSourceMode(source) {
+  if (source !== state.sourceMode) closeNoteNavigation();
   state.sourceMode = source;
   $("toggle-source").setAttribute("aria-pressed", String(source));
+  $("ribbon-source").setAttribute("aria-pressed", String(source));
   $("notion-editor").hidden = source;
   $("body").hidden = !source;
-  $("font-size-select").disabled = source || Boolean(state.note?.trashed || state.note?.locked);
-  for (const control of document.querySelectorAll('[data-note-format]')) control.disabled = $("font-size-select").disabled;
+  syncEditingControls();
   if (!source) notionEditor.setValue($("body").value, Boolean(state.note?.trashed || state.note?.locked));
+  renderInlineFiles();
 }
 
 function notePrefix() {
@@ -1470,7 +2099,7 @@ function imageControl(file, label) {
   content.textContent = label;
   control.append(content);
   draggableFile(control, file);
-  if (!/\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(file.name)) return control;
+  if (!/\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|ico)$/i.test(file.name)) return control;
   control.className = "embedded-image";
   const image = document.createElement("img");
   image.alt = label;
@@ -1483,21 +2112,24 @@ function imageControl(file, label) {
       .then(r => r.blob()).then(blob => {
         if (state.imageUrls.get(file.id) !== savedEntry) return "";
         const suffix = file.name.split(".").pop().toLowerCase();
-        savedEntry.url = URL.createObjectURL(new Blob([blob], {type: "image/" + (suffix === "jpg" ? "jpeg" : suffix)}));
+        savedEntry.url = URL.createObjectURL(new Blob([blob], {type: "image/" + ({jpg:"jpeg",tif:"tiff",ico:"x-icon"}[suffix]||suffix)}));
         return savedEntry.url;
       }).catch(() => "");
     state.imageUrls.set(file.id, entry);
   }
-  const setImg = url => { if (url) { image.src = url; content.replaceChildren(image); } };
+  const setImg = url => { if (url) { image.onerror=()=>{content.textContent=label+" · Open image";}; image.src = url; content.replaceChildren(image); } };
   if (entry.url) setImg(entry.url);
   else void entry.promise.then(setImg);
-  return control;
+  // Keep the original attachment bytes unchanged. Rotation can be downloaded as a PNG copy.
+  const host=document.createElement("div");host.className="mm-rotatable-photo";
+  const rotate=button(t("Rotate image"),()=>{if(image.complete&&image.naturalWidth){let placement=null;const slot=host.closest('[data-img-src]');if(slot&&editableAttachmentNote()&&!state.sourceMode){try{const r=document.createRange();r.setStartAfter(slot);r.collapse(true);placement=stableAttachmentPoint(r,false);}catch{}}openImageRotation(image,file.name,saveBlob,placement?async(blob,name)=>{await attachFiles([new File([blob],name,{type:"image/png"})],placement);}:null);}else status(t("Image is not ready"),true);},{title:t("Rotate image")});
+  rotate.classList.add("mm-rotate-photo");host.append(control,rotate);return host;
 }
 
 function syncPageProps() {
   const meta = noteFields(state.note);
   const disabled = Boolean(state.note?.trashed || state.note?.locked);
-  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "prop-reminder", "note-add-attachment"]) {
+  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "prop-reminder", "note-add-attachment", "ribbon-attach"]) {
     $(id).disabled = disabled;
   }
   $("prop-type").value = meta.type;
@@ -1713,6 +2345,16 @@ async function saveDraft() {
     const attachments = mergeSavedAttachments(attachmentsBeforeSave, state.note.attachments, updated.attachments);
     const entity = state.note.entity?.revision > updated.entity?.revision ? state.note.entity : updated.entity;
     state.note = {...updated, entity, attachments};
+    if (updated.title !== note.title) {
+      // Keep labels coherent even if the user changes tabs before refresh resolves.
+      ++state.refreshSequence;
+      const cached = state.data.nodes.find(n => n.id === updated.id);
+      if (cached) Object.assign(cached, {title: updated.title, aliases: updated.aliases || []});
+      for (const tab of state.tabs) if (tab.id === updated.id) tab.title = updated.title;
+      renderGraph();
+      refreshRelationshipLabels();
+    }
+    notionEditor.refreshLinkLabels();
     renderFiles();
     if (state.editVersion === editVersion) {
       state.dirty = false;
@@ -1746,7 +2388,8 @@ async function flushNote() {
 async function flush() {
   if (!await flushNote()) return false;
   try {
-    await Promise.all([viewer.active?.markup?.flush(), ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
+    await Promise.all([viewer.flush(), ...[...inlineFiles.values()].map(entry => entry.view.flush()),
+      ...[...inlineMindViews.values()].map(entry => entry.view.flush())]);
     return true;
   } catch (error) {
     if (state.unlocked) status(error.message, true);
@@ -1786,9 +2429,27 @@ async function openNote(id, focus = false, view = "note", heading = "", historyI
     return;
   }
   if (!await flush() || !state.unlocked || sequence !== state.openSequence) return;
-  const note = await request(`/notes/${id}`);
+  let note = await request(`/notes/${id}`);
+  if (!state.unlocked || sequence !== state.openSequence) return;
+  let syncedRevision = note.revision;
+  // Repair legacy relationships when opening an affected note. This endpoint
+  // checks the note revision and writes only the managed footer, not other text.
+  if (!note.trashed && !note.locked && !state.trash &&
+      (noteFields(note).relationships.length || (state.data.relationships || []).some(r => r.target === id) ||
+        note.body.includes("## Related notes (automatic)"))) {
+    try { note = await request(`/notes/${id}/sync-relationships`, {body:{revision:note.revision}}); }
+    catch(error) {
+      if (error.status === 409) {
+        note = await request(`/notes/${id}`);
+        status(error.message,true);
+      } else if (error.status === 423 || error.status === 401) throw error;
+      else status(error.message,true);
+    }
+  }
   if (!state.unlocked || sequence !== state.openSequence) return;
   renderEditor(note, historyIndex);
+  // The repair can introduce a reciprocal Markdown edge.
+  if (!state.trash && note.revision !== syncedRevision) void run(refresh);
   if (view === "note") $("reading-panel").querySelector(".note-page").scrollTop = 0;
   setView(view);
   if (heading) jumpToHeading(heading);
@@ -1843,7 +2504,10 @@ async function createFromTemplate(tpl) {
 }
 
 let newEventDate = "";
-function openCreateDialog(eventDate = "") {
+function openCreateDialog(eventDate = "", folder = "") {
+  const select = $("new-note-folder");
+  select.replaceChildren(new Option("Notes (root)", ""), ...(state.data.folders || []).map(path => new Option(path.replaceAll("/", " / "), path)));
+  select.value = (state.data.folders || []).includes(folder) ? folder : "";
   newEventDate = eventDate;
   $("create-heading").textContent = eventDate ? "New calendar event" : "New note";
   $("create-context").hidden = !eventDate;
@@ -1857,13 +2521,14 @@ function openCreateDialog(eventDate = "") {
 function buildCommandItems() {
   const actions = [
     {icon: "⌕", title: "Search vault", group: "Search", shortcut: "⌘⇧K", action: openVaultSearch},
+    {icon: "▦", title: "Calculator", group: "Action", action: () => openCalculator()},
     {icon: "+", title: "New note", group: "Action", action: () => openCreateDialog()},
     {icon: "•", title: "Daily note", group: "Action", shortcut: "⌘D", action: () => void run(openDailyNote)},
     {icon: "○", title: "3D graph", group: "View", action: () => setView("map")},
     {icon: "⊞", title: "Databases (Table / Gallery / Kanban)", group: "View", action: () => setView("db")},
     {icon: "○", title: "Local agent", group: "Action", action: () => void run(openAgentModal)},
     {icon: "✦", title: "Templates", group: "Template", action: () => openTemplateModal()},
-    {icon: "↓", title: "Import vault or folder", group: "Import", action: () => $("folder-input").click()},
+    {icon: "↓", title: "Import vault or folder", group: "Import", action: () => openImportDialog("folder")},
   ];
   const notes = state.data.nodes.map(n => ({
     icon: n.pinned ? "★" : "—",
@@ -1948,7 +2613,7 @@ async function openAgentModal() {
   const cfg = await request("/agent/config");
   updateAgentModalUI(cfg);
   $("agent-dialog").showModal();
-  await refreshAgentProposals();
+  await Promise.all([refreshAgentProposals(), refreshMemoryBank()]);
 }
 
 function updateAgentModalUI(cfg) {
@@ -1960,6 +2625,8 @@ function updateAgentModalUI(cfg) {
   $("agent-key").type = "password";
   $("agent-key-show").textContent = "Show key";
   $("agent-url").value = cfg.url;
+  $("agent-private-address").hidden = !cfg.privateMcpUrl;
+  $("agent-private-url").value = cfg.privateMcpUrl || "";
   $("agent-key").value = cfg.key;
   $("agent-python-snippet").textContent =
 `import urllib.request, urllib.parse, json
@@ -1984,6 +2651,45 @@ def get_brain_context(query: str, max_chars: int = 10000) -> str:
   }, null, 2);
 }
 
+let memoryBankSequence = 0;
+async function refreshMemoryBank(change) {
+  const sequence = ++memoryBankSequence;
+  const query = new URLSearchParams({q: $("memory-recall").value});
+  const {facts, brief} = await request("/memory?" + query, change ? {body: change} : undefined);
+  if (!$("agent-dialog").open || sequence !== memoryBankSequence) return;
+  const render = (fact, canRemove) => {
+    const row = document.createElement("li");
+    row.append(document.createTextNode(fact.text));
+    if (fact.noteId) row.append(button(fact.noteTitle || "Open source note", () => {
+      $("agent-dialog").close();
+      void run(() => openNote(fact.noteId, false, "note"));
+    }));
+    if (canRemove) row.append(button("Remove fact", () => {
+      if (window.confirm("Remove this fact from shared memory?")) {
+        void run(() => refreshMemoryBank({action: "forget", id: fact.id}));
+      }
+    }));
+    return row;
+  };
+  $("memory-results").replaceChildren(...facts.map(fact => render(fact, true)));
+  $("memory-brief-heading").hidden = $("memory-brief").hidden = !brief.date;
+  $("memory-brief-heading").textContent = brief.date ? `Nightly brief · ${brief.date}` : "";
+  $("memory-brief").replaceChildren(...brief.facts.map(fact => render(fact, false)));
+}
+$("memory-fact-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const input = $("memory-fact");
+  void run(async () => {
+    await refreshMemoryBank({text: input.value});
+    input.value = "";
+  });
+});
+let memoryLookup;
+$("memory-recall").addEventListener("input", () => {
+  clearTimeout(memoryLookup);
+  memoryLookup = setTimeout(() => void run(() => refreshMemoryBank()), 120);
+});
+
 async function refreshAgentProposals() {
   const panel = $("agent-review");
   const message = $("agent-review-status");
@@ -1994,7 +2700,8 @@ async function refreshAgentProposals() {
   for (const proposal of proposals) {
     const section = document.createElement("section");
     const title = document.createElement("h3");
-    title.textContent = (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
+    title.textContent = proposal.action === "memory" ? "Save memory fact" :
+      (proposal.action === "append" ? "Append content · " : "Create note · ") + proposal.title;
     const content = document.createElement("pre");
     content.textContent = (proposal.tags?.length ? proposal.tags.map(tag => "#" + tag).join(" ") + "\n\n" : "")
       + proposal.text;
@@ -2005,9 +2712,11 @@ async function refreshAgentProposals() {
         renderEditor(await request(`/notes/${result.note.id}`));
       }
       if (result.note) await refresh();
+      if (result.fact) await refreshMemoryBank();
       await refreshAgentProposals();
     };
     for (const [label, decision] of [["Reject", "reject"], ["Approve", "approve"]]) {
+      if (proposal.unavailable && decision === "approve") continue;
       const control = button(label, () => void (async () => {
         control.disabled = true;
         try { await process(decision); }
@@ -2039,6 +2748,11 @@ $("agent-rotate").addEventListener("click", () => void run(async () => {
   await refreshAgentProposals();
 }));
 $("agent-dialog").addEventListener("close", () => {
+  clearTimeout(memoryLookup);
+  ++memoryBankSequence;
+  $("memory-results").replaceChildren();
+  $("memory-brief").replaceChildren();
+  $("memory-recall").value = $("memory-fact").value = "";
   $("agent-key").type = "password";
   $("agent-key").value = "";
   $("agent-key-show").textContent = "Show key";
@@ -2086,9 +2800,10 @@ async function moveToTrash(trashed, id = state.note?.id) {
   if (!id || !await flush()) return;
   await viewer.flush();
   const note = id === state.note?.id ? state.note : await request(`/notes/${id}`);
-  if (note.trashed === trashed) return;
-  await request(`/notes/${id}`, {body: {revision: note.revision, trashed}});
-  if (trashed) forgetNotes(new Set([id]));
+  if (note.trashed !== trashed) {
+    await request(`/notes/${id}`, {body: {revision: note.revision, trashed}});
+  }
+  if (trashed) { forgetNotes(new Set([id])); invalidateTrashedItems([id]); }
   state.tabs = state.tabs.filter(tab => tab.id !== id);
   if (state.note?.id === id) {
     clearEditor();
@@ -2099,7 +2814,7 @@ async function moveToTrash(trashed, id = state.note?.id) {
     if (state.view === "file") setView("home");
   }
   state.focused = false;
-  if (!trashed) state.trash = false;
+  if (!trashed) leaveTrash();
   await refresh();
   if (state.library === "files") await refreshFiles();
   if (!trashed) await openNote(id, false, "note");
@@ -2111,6 +2826,7 @@ async function changeFileTrash(file, action) {
   if (!await flush()) return;
   await viewer.flush();
   await request("/trash", {body: {action, file: {noteId: file.noteId, id: file.id}}});
+  if (action !== "restore") invalidateTrashedItems([file.id]);
   if (viewer.active?.file.id === file.id) {
     const returnNote = viewer.active.returnNoteId;
     const type = fileType(viewer.active.file.name);
@@ -2119,8 +2835,15 @@ async function changeFileTrash(file, action) {
       !state.trash && !returnNote && type === "mindmap" ? "mind" : state.note ? "note" : "map");
   }
   invalidateImage(file.id);
+  await refresh();
   if (state.note) {
     const current = state.note;
+    if (current.id === file.noteId) {
+      const trashed = new Set(current.trashedAttachmentIds);
+      if (action === "move") trashed.add(file.id);
+      else trashed.delete(file.id);
+      current.trashedAttachmentIds = [...trashed];
+    }
     if (action !== "restore") {
       current.attachments = current.attachments.filter(attachment => attachment.id !== file.id);
       renderFiles();
@@ -2129,6 +2852,7 @@ async function changeFileTrash(file, action) {
     const fresh = await request(`/notes/${current.id}`);
     if (state.note === current && !state.dirty) {
       current.attachments = fresh.attachments;
+      current.trashedAttachmentIds = fresh.trashedAttachmentIds;
       renderFiles();
       notionEditor.hydrateImages("attachment:" + file.id);
     }
@@ -2226,7 +2950,8 @@ async function showWorkspace() {
   $("gate").hidden = true;
   $("workspace").hidden = false;
   $("workspace").classList.toggle("sidebar-closed", !state.sidebar);
-  $("toggle-sidebar").setAttribute("aria-pressed", String(state.sidebar));
+  $("toggle-sidebar").setAttribute("aria-pressed", String(!state.zen && state.sidebar));
+  $("toggle-inspector").setAttribute("aria-pressed", String(!state.zen && state.inspector));
   graph.resize();
   if (!await requireConsent()) return;
   const currentSession = state.session;
@@ -2253,6 +2978,16 @@ async function showWorkspace() {
 }
 
 // Drawing commands operate on the viewer's captured attachment session.
+function captureDrawingDraft(range=undefined){
+  const body=$("body").value;let offset=null;
+  if(state.sourceMode){offset=calculationSourceOffset(body,$("body").selectionEnd);}
+  else {const point=range===undefined?notionEditor.captureBlockRange():range;offset=notionEditor.insertionOffset(point);}
+  const prefix=notePrefix();const canonical=prefix+body;
+  // A normalized rich editor can differ from an imported raw note. Refuse an
+  // unsafe offset rather than placing a drawing at an unrelated location.
+  if(offset!==null&&!state.sourceMode){const normalized=notionEditor.getValue();if(normalized!==body){$("body").value=normalized;scheduleSave();return captureDrawingDraft(range);}}
+  return {noteId:state.note.id,sessionId:state.session,anchorBody:canonical,offset:Array.from(canonical.slice(0,offset===null?canonical.length:prefix.length+offset)).length};
+}
 function drawingPath(noteId, file) {
   return `/notes/${noteId}/files${file ? "/" + file.id : ""}?view=drawing`;
 }
@@ -2311,8 +3046,9 @@ const showDrawing = setupDrawing($("draw-dialog"), async (draft, imageData) => {
   } else {
     const note = state.note;
     if (!note || note.id !== draft.noteId) throw new Error("Reopen the note first.");
+    if(draft.sessionId!==state.session||note.body!==draft.anchorBody)throw new Error("The note changed while the drawing was open. Reopen the drawing at the intended position.");
     const result = await request(drawingPath(draft.noteId), {
-      body: {...data, revision: note.revision, offset: Array.from(note.body).length},
+      body: {...data, revision: note.revision, offset: draft.offset},
     });
     if (state.unlocked && state.note?.id === draft.noteId) renderEditor(result.note);
   }
@@ -2346,7 +3082,7 @@ $("viewer-draw-edit").addEventListener("click", () => void run(() =>
 $("viewer-draw-delete").addEventListener("click", () => void run(() => withViewerDrawing(deleteViewerDrawing)));
 
 async function importFolder(files) {
-  if (!files.length || state.upload || !state.unlocked) return;
+  if (!files.length || state.upload || !state.unlocked) throw new Error("Unlock your vault and finish the current import first.");
   const packet = folderPacket(files);
   const controller = new AbortController();
   state.upload = controller;
@@ -2356,80 +3092,75 @@ async function importFolder(files) {
     if (!await flush()) throw new Error("Save the open note first.");
     status(`Importing ${packet.count} files…`);
     const counts = await request("/import/folder", {file: packet.body, signal: controller.signal});
-    state.trash = false; state.tag = null; state.focused = false;
-    state.folders.add(packet.source);
-    setLibrary("notes");
-    await refresh();
-    setView("map");
-    graph.reheat();
-    graph.fit();
-    status(`${counts.notes} notes · ${counts.files} files imported.`
-      + (counts.frontmatterWarnings ? ` Original YAML kept in ${counts.frontmatterWarnings} notes.` : ""));
+    await showImportedContent(counts, packet.source);
+    const message = importSummary(counts) + (packet.skipped.length ? ` ${packet.skipped.length} oversized files were skipped.` : "");
+    status(message);
+    return message;
   } finally {
     if (state.upload === controller) { state.upload = null; state.folderImport = false; }
     updatePickers();
   }
 }
 
-async function attachFiles(files, {embedImages = false} = {}) {
-  if (!files.length || state.upload || !state.unlocked) return;
-  const large = files.find(file => file.size > MAX_ATTACHMENT);
-  if (large) throw new Error(`“${large.name}” exceeds the 64 MiB attachment limit.`);
-  const controller = new AbortController();
-  const session = state.session;
-  let attached = 0, target = null, toOpen = null;
-  const embeddedLines = [];
-  state.upload = controller;
-  updatePickers();
-  try {
-    target = state.note?.trashed ? null : state.note?.id;
-    if (!target) {
-      const base = files[0].name.replace(/\.[^.]+$/, "").slice(0, 80).trim() || "Files";
-      [target] = await newNotes([{title: base, useAvailableTitle: true}]);
-      await openNote(target, false, "note");
-    }
-    for (const file of files) {
-      const res = await request(`/notes/${target}/files?${new URLSearchParams({name: file.name})}`, {file, signal: controller.signal});
-      if (!state.unlocked || state.session !== session) return;
-      attached++;
-      if (state.note?.id === target && !state.note.attachments.some(item => item.id === res.id)) {
-        state.note.attachments.push(res);
-      }
-      // Show the first document (PDF, Word, Excel, PowerPoint...) right away instead of only listing it.
-      if (!toOpen && OPEN_ON_UPLOAD.has(fileType(res.name)) && !(embedImages && fileType(res.name) === "image")) toOpen = res;
-      if (embedImages && /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(res.name)) {
-        const alt = res.name.replace(/[\[\]]/g, "");
-        embeddedLines.push(`![${alt}](attachment:${res.id})`);
-      }
-    }
-    if (embeddedLines.length && state.note?.id === target && !state.note.trashed) {
-      const current = $("body").value;
-      const next = current ? `${current.trimEnd()}\n\n${embeddedLines.join("\n\n")}` : embeddedLines.join("\n\n");
-      $("body").value = next;
-      if (!state.sourceMode) notionEditor.setValue(next, false);
-      scheduleSave();
-    }
-    status(embeddedLines.length ? "Image inserted into note." : "Files attached.");
-  } catch (error) {
-    if (attached && state.session === session) {
-      throw new Error(`${attached} of ${files.length} files attached. ${error.message}`);
-    }
-    throw error;
-  } finally {
-    if (state.upload === controller) state.upload = null;
-    updatePickers();
-    if (attached && state.unlocked && state.session === session) {
-      renderFiles();
-      await run(refresh);
-      if (state.library === "files") await run(refreshFiles);
-    }
-  }
-  if (toOpen && state.unlocked && state.session === session && state.note?.id === target) {
-    closeInlineFile(); renderInlineFiles(toOpen.id);
-    $("note-inline-files").scrollIntoView({block: "nearest"});
-  }
+function editableAttachmentNote(){return state.unlocked&&!state.trash&&state.view==="note"&&state.note&&!state.note.trashed&&!state.note.locked;}
+function stableAttachmentPoint(range=undefined,split=false){
+  if(!editableAttachmentNote())return null;
+  const base={noteId:state.note.id,session:state.session,source:state.sourceMode,prefix:notePrefix()};
+  if(state.sourceMode){const input=$("body"),body=input.value;let offset;try{offset=calculationSourceOffset(body,input.selectionEnd);}catch(error){throw new Error(error.message.replace("calculation","attachment"));}return {...base,body,left:body.slice(0,offset),right:body.slice(offset)};}
+  return {...base,...notionEditor.captureMediaPoint(range,split)};
 }
-const OPEN_ON_UPLOAD = new Set(["pdf", "office", "image", "media", "text"]);
+function captureAttachmentPoint(event=null){
+  if(!editableAttachmentNote())return null;if(state.sourceMode)return stableAttachmentPoint();
+  const doc=notionEditor.doc;let range;
+  if(event){const at=document.caretPositionFromPoint?.(event.clientX,event.clientY);if(at&&doc.contains(at.offsetNode)){range=document.createRange();range.setStart(at.offsetNode,at.offset);range.collapse(true);}else range=document.caretRangeFromPoint?.(event.clientX,event.clientY);
+    if(!range||!doc.contains(range.endContainer)){let block=event.target;while(block&&block.parentElement!==doc)block=block.parentElement;range=document.createRange();range.selectNodeContents(block||doc);range.collapse(false);}}
+  return stableAttachmentPoint(range,true);
+}
+function attachmentPointLive(p){return Boolean(p&&editableAttachmentNote()&&p.noteId===state.note.id&&p.session===state.session&&p.source===state.sourceMode&&p.prefix===notePrefix()&&p.body===(p.source?$("body").value:notionEditor.getValue()));}
+function attachmentLine(file){const label=String(file.name||"Attachment").replaceAll("[","［").replaceAll("]","］").replace(/[\r\n]/g," ");return `${/\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|ico)$/i.test(file.name)?"!":""}[${label}](attachment:${file.id})`;}
+function insertAttachmentAt(file,p,move=false){
+  if(!attachmentPointLive(p))throw new Error("The attachment was saved, but the note position changed. Use Place in note to choose its location.");
+  const line=attachmentLine(file),mark=`](attachment:${file.id})`;
+  if(p.body.includes(mark)){
+    if(!move)return;
+    const pattern=new RegExp(`^!?\\[[^\\]\\n]*\\]\\(attachment:${file.id}\\)[ \\t]*$`,"gm");
+    if((p.body.match(pattern)||[]).length!==1||p.body.split(mark).length!==2)throw new Error("This file has multiple or nonstandard references. Choose its placement in Markdown source mode.");
+    const count=(p.left.match(pattern)||[]).length+(p.right.match(pattern)||[]).length;
+    if(count!==1)throw new Error("Choose a cursor outside the attachment itself.");
+    p.left=p.left.replace(pattern,"");p.right=p.right.replace(pattern,"");
+  }
+  const left=p.left.replace(/(?:\r?\n)+$/,""),right=p.right.replace(/^(?:\r?\n)+/,""),next=[left,line,right].filter(Boolean).join("\n\n");
+  if(p.source){$("body").value=next;const end=(left?left.length+2:0)+line.length;$("body").setSelectionRange(end,end);}
+  else{notionEditor.undoStack.push(p.body);if(notionEditor.undoStack.length>100)notionEditor.undoStack.shift();notionEditor.redoStack=[];notionEditor.setValue(next,false,{preserveHistory:true});$("body").value=notionEditor.getValue();}
+  p.body=$("body").value;p.prefix=notePrefix();const end=p.body.indexOf(mark)+mark.length;if(end<mark.length)throw new Error("The note did not retain the attachment marker.");p.left=p.body.slice(0,end);p.right=p.body.slice(end);scheduleSave();renderInlineFiles();
+}
+function focusAttachmentEnd(file,p){
+  if(!file||!attachmentPointLive(p))return;
+  if(p.source){$("body").focus({preventScroll:true});$("body").setSelectionRange(p.left.length,p.left.length);return;}
+  const slot=notionEditor.doc.querySelector(`[data-img-src="attachment:${file.id}"],[data-file-id="${file.id}"].n-file-slot`);if(!slot)return;
+  let after=slot.nextElementSibling;if(!after||after.tagName!=="P"){after=document.createElement("p");after.append(document.createElement("br"));slot.after(after);}notionEditor.doc.focus({preventScroll:true});notionEditor.placeCaretAtStart(after);
+}
+async function placeExistingAttachment(file,placement=null,move=false){if(state.upload)throw new Error("Finish the current upload first.");const p=placement||captureAttachmentPoint();if(!attachmentPointLive(p)||!state.note.attachments.some(f=>f.id===file.id&&!f.trashed))throw new Error("Open the note and choose where to place this attachment.");if(!await flush()||!attachmentPointLive(p))throw new Error("Save the note and choose its position again.");insertAttachmentAt(file,p,move);focusAttachmentEnd(file,p);if(!await flushNote())throw new Error("The attachment position has not been saved.");status("Attachment placed in the note.");}
+async function attachFiles(files,placement=null){
+  if(!files.length)return;if(state.upload||!state.unlocked)throw new Error("Finish the current upload and unlock the vault first.");
+  if(placement&&!attachmentPointLive(placement))throw new Error("The note or position changed. Choose the files again.");
+  const large=files.find(file=>file.size>MAX_ATTACHMENT);if(large)throw new Error(`“${large.name}” exceeds the 64 MiB attachment limit.`);
+  const controller=new AbortController(),session=state.session,initialNote=state.note?.id;let attached=0,target=null,lastFile=null,inserted=false;state.upload=controller;updatePickers();
+  try{
+    if(!await flush())throw new Error("Save the open note first.");if(state.note?.id!==initialNote||state.session!==session)throw new Error("The destination note changed. Choose the files again.");if(placement&&!attachmentPointLive(placement))throw new Error("The note or position changed. Choose the files again.");
+    target=state.note&&!state.note.trashed&&!state.note.locked?state.note.id:null;
+    if(!target){const base=files[0].name.replace(/\.[^.]+$/, "").slice(0,80).trim()||"Files";[target]=await newNotes([{title:base,useAvailableTitle:true}]);await openNote(target,false,"note");}
+    if(!placement&&editableAttachmentNote()&&state.note.id===target){const body=state.sourceMode?$("body").value:notionEditor.getValue();placement={noteId:target,session,source:state.sourceMode,prefix:notePrefix(),body,left:body,right:""};}
+    for(const file of files){if(!state.unlocked||state.session!==session||state.note?.id!==target)throw new Error("The destination note changed. Remaining files were not uploaded.");if(placement&&!attachmentPointLive(placement))throw new Error("The insertion position changed. Choose the location again.");
+      const res=await request(`/notes/${target}/files?${new URLSearchParams({name:file.name})}`,{file,signal:controller.signal});attached++;
+      if(!state.unlocked||state.session!==session||state.note?.id!==target)throw new Error("The file was saved to the original note. Reopen that note to place it.");
+      if(!state.note.attachments.some(item=>item.id===res.id))state.note.attachments.push(res);
+      if(!placement||["mindmap","canvas"].includes(fileType(res.name)))continue;insertAttachmentAt(res,placement);inserted=true;lastFile=res;
+    }
+    focusAttachmentEnd(lastFile,placement);if(inserted&&!await flushNote())throw new Error("The files are attached. Save their placement before closing the note.");status(`${attached} file${attached===1?"":"s"} attached.`);
+  }catch(error){if(inserted&&state.unlocked&&state.session===session&&state.note?.id===target)await flushNote();if(attached&&state.session===session)throw new Error(`${attached} of ${files.length} files attached. ${error.message}`);throw error;}
+  finally{if(state.upload===controller)state.upload=null;updatePickers();if(attached&&state.unlocked&&state.session===session){renderFiles();await run(refresh);if(state.library==="files")await run(refreshFiles);}}
+}
 
 // Prevent browser from navigating away when dropping OS files anywhere on the window
 if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -2448,7 +3179,7 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
   window.addEventListener("drop", e => { if (isOsFileDrag(e)) { e.preventDefault(); clearDropHint(); } });
   window.addEventListener("dragend", clearDropHint);
 
-  const bindFileDropZone = (element, {embedImages = false} = {}) => {
+  const bindFileDropZone = (element, inline = false) => {
     if (!element) return;
     let depth = 0;
     element.addEventListener("dragenter", e => {
@@ -2483,19 +3214,33 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
           const folders = await droppedFolders(entries);
           for (const files of folders) await importFolder(files);
         });
-      } else if (dropped.length) void run(() => attachFiles(dropped, {embedImages}));
+      } else if (dropped.length) {
+        try{const placement=inline?captureAttachmentPoint(e):null;void run(()=>attachFiles(dropped,placement));}catch(error){status(error.message,true);}
+      }
     });
   };
-  bindFileDropZone($("reading-panel"), {embedImages: true});
-  bindFileDropZone(document.querySelector("aside.editor"), {embedImages: false});
-  bindFileDropZone(document.querySelector("aside.library"), {embedImages: false});
+  bindFileDropZone($("reading-panel"), true);
+  bindFileDropZone(document.querySelector("aside.editor"));
+  bindFileDropZone(document.querySelector("aside.library"));
   $("reading-panel")?.addEventListener("paste", e => {
-    if (!state.unlocked || !state.note || state.note.trashed) return;
-    const imgFiles = Array.from(e.clipboardData?.files || []).filter(f => /^image\//i.test(f.type));
-    if (!imgFiles.length) return;
-    e.preventDefault();
-    void run(() => attachFiles(imgFiles, {embedImages: true}));
-  });
+    if(!editableAttachmentNote())return;
+    const target=e.target,doc=notionEditor.doc;if(!(target===$("body")||doc.contains(target))||target.closest?.(".n-inline-module,.n-flashcard,.n-file-slot,.n-mind-slot,[data-attachment-editor]")||target!==$("body")&&target.closest?.("input,textarea,select,button"))return;
+    const clipboard=e.clipboardData;if(!clipboard)return;let files=Array.from(clipboard.files||[]);if(!files.length)files=Array.from(clipboard.items||[]).filter(i=>i.kind==="file").map(i=>i.getAsFile()).filter(Boolean);if(!files.length){
+      const html=clipboard.getData?.("text/html")||"";
+      if(html.length&&html.length<=Math.ceil(MAX_ATTACHMENT*4/3)+4096){
+        const template=document.createElement("template");template.innerHTML=html;
+        for(const img of template.content.querySelectorAll("img")){
+          const match=/^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(img.getAttribute("src")||"");
+          if(!match)continue;
+          try{const bytes=Uint8Array.from(atob(match[2]),c=>c.charCodeAt(0));if(bytes.length&&bytes.length<=MAX_ATTACHMENT)files.push(new File([bytes],`Screenshot-${Date.now()}-${files.length+1}.${match[1]==="jpeg"?"jpg":match[1].toLowerCase()}`,{type:`image/${match[1].toLowerCase()}`}));}catch{}
+        }
+      }
+    }
+    if(!files.length)return;
+    const types={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif","image/bmp":"bmp","image/avif":"avif","image/heic":"heic","image/heif":"heif","image/tiff":"tiff"};
+    files=files.map((file,i)=>{const ext=types[file.type];if(ext&&(!file.name||!file.name.includes(".")||file.name==="image.png"&&ext!=="png"))return new File([file],`Screenshot-${Date.now()}-${i+1}.${ext}`,{type:file.type});return file;});
+    e.preventDefault();e.stopPropagation();try{const placement=captureAttachmentPoint();void run(()=>attachFiles(files,placement));}catch(error){status(error.message,true);}
+  },true);
 }
 
 // Event bindings
@@ -2551,7 +3296,9 @@ $("lock").addEventListener("click", () => void run(async () => {
 }));
 
 $("toggle-sidebar").addEventListener("click", () => {
-  state.sidebar = !state.sidebar;
+  const visible = state.zen || !state.sidebar;
+  if (state.zen) setZen(false);
+  state.sidebar = visible;
   if (state.sidebar && state.inspector && matchMedia("(max-width: 1000px)").matches) setInspector(false);
   $("workspace").classList.toggle("sidebar-closed", !state.sidebar);
   $("toggle-sidebar").setAttribute("aria-pressed", String(state.sidebar));
@@ -2572,21 +3319,16 @@ $("cycle-theme")?.addEventListener("click", () => {
   applyTheme(THEMES[(idx + 1) % THEMES.length][0]);
 });
 
-$("toggle-split")?.addEventListener("click", () => {
-  state.split = !state.split;
-  if (state.split && !state.note && state.data.nodes.length) {
-    void run(() => openNote(state.data.nodes[0].id, false, "note"));
-  } else {
-    setView(state.view);
-  }
-});
-
-function toggleZen() {
-  state.zen = !state.zen;
+function setZen(visible) {
+  state.zen = Boolean(visible);
   $("workspace").classList.toggle("is-zen", state.zen);
   $("toggle-zen")?.setAttribute("aria-pressed", String(state.zen));
+  $("ribbon-focus").setAttribute("aria-pressed", String(state.zen));
+  $("toggle-sidebar").setAttribute("aria-pressed", String(!state.zen && state.sidebar));
+  $("toggle-inspector").setAttribute("aria-pressed", String(!state.zen && state.inspector));
   graph.resize();
 }
+function toggleZen() { setZen(!state.zen); }
 $("toggle-zen")?.addEventListener("click", toggleZen);
 
 // Built-in Focus Timer with clear dialog, presets, Start/Pause & Reset
@@ -2683,7 +3425,58 @@ $("nav-forward")?.addEventListener("click", () => void run(async () => {
   const index = state.histIdx + 1;
   await openNote(state.history[index], false, "note", "", index);
 }));
-$("print-note")?.addEventListener("click", () => window.print());
+async function exportCurrentNote(format) {
+  const note = state.note;
+  if (!note || note.locked || note.trashed) throw new Error("Open an active note to export it.");
+  await download(`/notes/${note.id}/export?format=${format}`, `${note.title}.${format}`);
+}
+$("print-note").addEventListener("click", () => void run(() => exportCurrentNote("pdf")));
+
+const printPreview = new PrintPreview($("print-preview"), request);
+
+function printableFile(session) {
+  return session && !session.file.trashed && !session.file.drawing && !session.file.managed && !state.trash &&
+    /\.(?:pdf|docx|docm|pptx|pptm|xlsx|xlsm|odt|ods|odp|png|jpe?g|gif|webp|bmp|tiff?|avif|txt|md|csv|tsv)$/i.test(session.file.name);
+}
+
+function openPrintPreview({noteOnly = false} = {}) {
+  const note = state.note;
+  const printNote = note && !note.trashed && !note.locked;
+  const inline = printNote && state.view === "note" && focusedDocument &&
+    [...inlineFiles.values()].find(entry => entry.ribbon === focusedDocument);
+  const active = state.view === "file" ? viewer : inline?.view;
+  const file = !noteOnly && active && printableFile(active.active) ? active.active : null;
+  if (!state.unlocked || (!file && (state.view !== "note" || !printNote))) return false;
+  const session = state.session;
+  printPreview.open({
+    name: file ? file.file.name : note.title,
+    path: `/notes/${file ? file.noteId : note.id}/print`,
+    attachment: file?.file.id,
+    async flush() {
+      if (!await flush()) throw new Error("Save current changes before printing.");
+      if (session !== state.session || (file ? active.active !== file : state.note?.id !== note.id)) {
+        throw new Error("The print source changed. Open the print preview again.");
+      }
+    },
+  });
+  return true;
+}
+
+$("print-current-note").addEventListener("click", () => openPrintPreview({noteOnly: true}));
+$("ribbon-print").addEventListener("click", () => openPrintPreview());
+for (const control of document.querySelectorAll("[data-note-print-setting]")) control.addEventListener("click",()=>{
+  if (openPrintPreview({noteOnly:true})) printPreview.control(control.dataset.notePrintSetting)?.focus();
+});
+$("ribbon-focus").addEventListener("click", toggleZen);
+$("viewer-print").addEventListener("click", () => openPrintPreview());
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== "p") return;
+  if (printPreview.dialog.open || openPrintPreview()) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}, true);
+$("word-export").addEventListener("click", () => void run(() => exportCurrentNote("docx")));
 async function updateNoteFields(noteId, patch) {
   const session = state.session;
   const update = state.fieldWrites.then(async () => {
@@ -2814,10 +3607,17 @@ $("cycle-cover").addEventListener("click", () => {
   dialog.showModal();
 });
 $("close-cover-dialog").addEventListener("click", () => $("note-cover-dialog").close());
-$("note-add-attachment").addEventListener("click", () => $("attachment-file").click());
+let attachmentPlacement = null;
+for (const control of [$("note-add-attachment"), $("ribbon-attach")]) {
+  control.addEventListener("pointerdown", event => { event.preventDefault();try{attachmentPlacement=captureAttachmentPoint();}catch(error){attachmentPlacement=null;status(error.message,true);} });
+  control.addEventListener("click", event => {
+    try{if(event.detail===0||!attachmentPlacement)attachmentPlacement=captureAttachmentPoint();if(!attachmentPlacement)throw new Error("Open an editable note first.");$("attachment-file").click();}catch(error){status(error.message,true);}
+  });
+}
 function applyNoteWidth(wide) {
   $("reading-panel").classList.toggle("note-wide", wide);
   $("note-width").setAttribute("aria-pressed", String(wide));
+  $("ribbon-width").setAttribute("aria-pressed", String(wide));
   $("note-width").textContent = wide ? "Normal width" : "Full width";
 }
 try { applyNoteWidth(localStorage.getItem("memorymap-note-wide") === "1"); } catch {}
@@ -2827,51 +3627,111 @@ $("note-width").addEventListener("click", () => {
   try { localStorage.setItem("memorymap-note-wide", wide ? "1" : "0"); } catch {}
 });
 
+let relationBusy = false;
+function refreshRelationshipLabels() {
+  if ($("relations-dialog").open && state.note) renderRelations();
+}
+
 function renderRelations() {
   const note = state.note;
   if (!note) return;
-  const choices = state.data.nodes.filter(item => item.id !== note.id && !state.trash);
+  const choices = state.data.nodes.filter(item => item.id !== note.id && !state.trash && !item.trashed);
   const names = new Map(choices.map(item => [item.id, item.title]));
   const current = noteFields(note).relationships;
-  const items = current.map(relation => {
+  const items = [], covered = new Set();
+  const row = (id,label,removeAction) => {
     const item = document.createElement("li");
-    const label = `${RELATION_LABELS[relation.type]} · ${names.get(relation.target) || "Unavailable or deleted note"}`;
-    const open = button(label, () => {
+    const open = button(`${label} · ${names.get(id) || "Unavailable or deleted note"}`, () => {
+      if (relationBusy) return;
       $("relations-dialog").close();
-      void run(() => openNote(relation.target));
+      void run(() => openNote(id));
     });
-    open.disabled = !names.has(relation.target);
-    const remove = button("Remove", () => void editRelations(
-      current.filter(entry => entry !== relation)));
-    remove.disabled = note.trashed;
-    item.append(open, remove);
-    return item;
-  });
-  $("relation-list").replaceChildren(...items);
+    open.disabled = relationBusy || !names.has(id);
+    item.append(open);
+    if (removeAction) {
+      const remove = button("Remove",removeAction);
+      remove.disabled = relationBusy || note.trashed || note.locked;
+      item.append(remove);
+    }
+    items.push(item); covered.add(id);
+  };
+  const seen = new Set();
+  for (const relation of current) {
+    const key = `${relation.type}:${relation.target}`;
+    if (seen.has(key)) continue; seen.add(key);
+    row(relation.target,`→ ${RELATION_LABELS[relation.type] || relation.type}`, () => void editRelations(
+      current.filter(entry => entry.type !== relation.type || entry.target !== relation.target)));
+  }
+  for (const relation of state.data.relationships || []) {
+    if (relation.target !== note.id || !names.has(relation.source)) continue;
+    const key = `incoming:${relation.type}:${relation.source}`;
+    if (seen.has(key)) continue; seen.add(key);
+    row(relation.source,`← ${RELATION_LABELS[relation.type] || relation.type}`);
+  }
+  // Existing wiki/Markdown links (including imported links) and backlinks must
+  // appear even when no explicit typed relationship was ever created.
+  const outgoing = new Set(Object.values(note.links || {}));
+  const incoming = new Set();
+  for (const [from,to] of state.data.edges || []) {
+    if (from === note.id) outgoing.add(to);
+    if (to === note.id) incoming.add(from);
+  }
+  for (const other of choices) {
+    if (covered.has(other.id)) continue;
+    const out = outgoing.has(other.id), inc = incoming.has(other.id);
+    if (out || inc) row(other.id,out && inc ? "↔ Linked notes" : out ? "→ Linked in note" : "← Backlink");
+  }
+  $("relation-list").replaceChildren(...(items.length ? items : [emptyItem("No linked notes yet")]));
+  const selected = $("relation-target").value;
   $("relation-target").replaceChildren(...choices.map(item => new Option(item.title, item.id)));
-  $("relation-add").disabled = note.trashed || !choices.length;
+  if (names.has(selected)) $("relation-target").value = selected;
+  updateRelationControls();
+}
+
+function updateRelationControls() {
+  const note=state.note, target=$("relation-target").value, type=$("relation-type").value;
+  $("relation-type").disabled = $("relation-target").disabled = relationBusy || !note || note.trashed || note.locked;
+  $("relation-add").disabled = relationBusy || !note || note.trashed || note.locked || !target ||
+    noteFields(note).relationships.some(r=>r.target===target && r.type===type);
+  $("relations-close").disabled = relationBusy;
 }
 
 async function editRelations(relationships) {
+  if (relationBusy || !state.note || state.note.trashed || state.note.locked) return;
+  const id = state.note.id, session=state.session;
+  relationBusy = true;
   $("relation-message").textContent = "";
-  $("relation-add").disabled = true;
+  renderRelations();
   try {
-    await updateNoteFields(state.note.id, {relationships});
+    if (!await flush()) throw new Error("Save the note before changing relationships.");
+    if (!state.unlocked || session!==state.session || state.note?.id!==id) return;
+    await updateNoteFields(id,{relationships});
+    if (!state.unlocked || session!==state.session || state.note?.id!==id) return;
+    // The backend saves the relationship and both generated Markdown footers
+    // atomically. Refresh the note's body/revision before another autosave.
+    const updated = await request(`/notes/${id}`);
+    if (!state.unlocked || session!==state.session || state.note?.id!==id) return;
+    renderEditor(updated);
+    await refresh();
+    $("relation-message").textContent = "Relationships and related links saved.";
   } catch (error) {
-    if (state.unlocked) $("relation-message").textContent = error.message;
+    if (state.unlocked && session===state.session) $("relation-message").textContent = error.message;
   } finally {
+    relationBusy = false;
     if ($("relations-dialog").open) renderRelations();
   }
 }
 $("note-relations").addEventListener("click", () => {
-  if (!state.note) return;
+  if (!state.note || state.note.locked) return;
   $("relation-message").textContent = "";
   renderRelations();
   $("relations-dialog").showModal();
 });
-$("relations-close").addEventListener("click", () => $("relations-dialog").close());
+$("relations-dialog").addEventListener("cancel",event=>{if(relationBusy)event.preventDefault();});
+$("relations-close").addEventListener("click", () => {if(!relationBusy)$("relations-dialog").close();});
+for(const id of ["relation-type","relation-target"])$(id).addEventListener("change",updateRelationControls);
 $("relation-add").addEventListener("click", () => {
-  if (!state.note || !$("relation-target").value) return;
+  if (!state.note || $("relation-add").disabled) return;
   void editRelations([...noteFields(state.note).relationships,
     {type: $("relation-type").value, target: $("relation-target").value}]);
 });
@@ -2984,10 +3844,6 @@ function syncPlanningNav() {
 function openPlanning(mode) {
   dbView.mode = mode;
   setLibrary("notes");
-  if (state.trash) {
-    state.trash = false;
-    void run(refresh);
-  }
   setView("db");
 }
 
@@ -2998,6 +3854,7 @@ function syncDetails() {
 }
 
 function setInspector(visible) {
+  if (visible && state.zen) setZen(false);
   if (visible && state.sidebar && matchMedia("(max-width: 1000px)").matches) {
     state.sidebar = false;
     $("workspace").classList.add("sidebar-closed");
@@ -3010,12 +3867,16 @@ function setInspector(visible) {
   viewer.active?.board?.schedule?.();
 }
 
-$("toggle-inspector").addEventListener("click", () => setInspector(!state.inspector));
+$("toggle-inspector").addEventListener("click", () => setInspector(state.zen || !state.inspector));
 const overlayPanels = matchMedia("(max-width: 1000px)");
 overlayPanels.addEventListener("change", event => {
   if (!event.matches) { graph.resize(); return; }
   // Shrinking an existing desktop window must not cover its active note with both panels.
-  if (state.sidebar) $("toggle-sidebar").click();
+  if (state.sidebar) {
+    state.sidebar = false;
+    $("workspace").classList.add("sidebar-closed");
+    $("toggle-sidebar").setAttribute("aria-pressed", "false");
+  }
   if (state.inspector) setInspector(false);
   graph.resize();
 });
@@ -3032,13 +3893,12 @@ $("graph-orphans").addEventListener("click", () => {
   }
   renderGraph();
 });
-$("nav-map").addEventListener("click", () => { setLibrary("notes"); setView("map"); });
-$("tab-map").addEventListener("click", () => setView("map"));
+$("nav-map").addEventListener("click", () => { leaveTrash(); setLibrary("notes"); setView("map"); });
+$("tab-map").addEventListener("click", () => { leaveTrash(); setView("map"); });
 $("nav-mind").addEventListener("click", () => void run(openMindMaps));
 $("nav-db").addEventListener("click", () => openPlanning("table"));
 
 
-$("tab-db").addEventListener("click", () => setView("db"));
 $("tab-file").addEventListener("click", () => { if (viewer.active) setView("file"); });
 $("daily-note").addEventListener("click", () => void run(openDailyNote));
 $("open-templates").addEventListener("click", () => openTemplateModal());
@@ -3048,6 +3908,11 @@ $("show-files").addEventListener("click", () => setLibrary(state.library === "fi
 $("living-toggle").addEventListener("click", () => {
   $("living-toggle").setAttribute("aria-pressed", String(graph.toggleLiving()));
 });
+$("graph-flow").addEventListener("click", () => {
+  graph.flow = !graph.flow;
+  $("graph-flow").setAttribute("aria-pressed", String(graph.flow));
+  graph.startLoop();
+});
 function setGraphControlsOpen(open) {
   const pill = $("graph-controls");
   const body = $("graph-controls-body");
@@ -3056,19 +3921,26 @@ function setGraphControlsOpen(open) {
   pill.classList.toggle("is-collapsed", !open);
   body.hidden = !open;
   toggle.setAttribute("aria-expanded", String(open));
-  try { localStorage.setItem("xotira-graph-pill", open ? "open" : "closed"); } catch {}
 }
 $("graph-controls-toggle")?.addEventListener("click", () => {
   const open = $("graph-controls-body")?.hidden === true;
   setGraphControlsOpen(open);
 });
-setGraphControlsOpen((() => { try { return localStorage.getItem("xotira-graph-pill") === "open"; } catch { return false; } })());
+document.addEventListener("pointerdown", event => {
+  if (!$("graph-controls").contains(event.target)) setGraphControlsOpen(false);
+  if (!$("graph-tools").contains(event.target)) $("graph-legend").open = false;
+}, true);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && !$("graph-controls-body").hidden) {
+    setGraphControlsOpen(false);
+    $("graph-controls-toggle").focus();
+  }
+});
 $("relayout").addEventListener("click", () => {
   state.manualGraph = false;
   graph.manualPlacement = false;
   $("manual-graph").setAttribute("aria-pressed", "false");
   if (!state.focused) state.graphFocusId = null;
-  $("graph-search").value = "";
   $("path-result").textContent = "";
   renderGraph();
   graph.relayout();
@@ -3080,6 +3952,8 @@ $("manual-graph").addEventListener("click", () => {
   renderGraph();
 });
 $("fit").addEventListener("click", () => graph.fit());
+$("zoom-in").addEventListener("click", () => graph.zoom(1.25));
+$("zoom-out").addEventListener("click", () => graph.zoom(0.8));
 $("snapshot-btn").addEventListener("click", () => void run(() =>
   saveBlob(dataUrlBlob(graph.exportPNG()), `MemoryMap-Graph-${todayISO()}.png`)
 ));
@@ -3091,34 +3965,6 @@ $("labels").addEventListener("click", () => {
 $("focus").addEventListener("click", () => { state.focused = !state.focused; renderGraph(); graph.fit(); });
 $("depth").addEventListener("change", () => { renderGraph(); graph.fit(); });
 $("map-files").addEventListener("click", () => { state.showMapFiles = !state.showMapFiles; renderGraph(); });
-$("graph-search").addEventListener("keydown", e => {
-  if (e.key !== "Enter") return;
-  e.preventDefault();
-  const query = formatTitle(e.target.value);
-  const candidates = [...state.data.nodes, ...state.data.files];
-  const match = candidates.find(item => formatTitle(item.title || item.mapTitle || item.name) === query) ||
-    candidates.find(item => formatTitle(item.title || item.mapTitle || item.name).includes(query));
-  if (!query || !match) {
-    if (query) status("Node not found.", true);
-    return;
-  }
-  if (state.tag || $("search").value) {
-    state.tag = null;
-    $("search").value = "";
-  }
-  state.graphFocusId = match.id;
-  state.graphGroup = "";
-  if (match.name) state.showMapFiles = true;
-  status("");
-  renderGraph();
-  graph.focusNode(match.id);
-});
-$("graph-search").addEventListener("input", () => {
-  if ($("graph-search").value.trim()) return;
-  state.graphFocusId = null;
-  graph.focusNode("");
-  renderGraph();
-});
 $("path-btn").addEventListener("click", () => openPathModal());
 $("path-cancel").addEventListener("click", () => $("path-dialog").close());
 $("path-clear").addEventListener("click", () => { graph.clearPath(); $("path-result").textContent = ""; });
@@ -3131,15 +3977,129 @@ $("path-form").addEventListener("submit", e => {
   if (path?.length) setView("map");
 });
 
-$("toggle-source").addEventListener("click", () => setSourceMode(!state.sourceMode));
+$("toggle-source").addEventListener("click", () => void run(async () => {
+  if (await flush()) setSourceMode(!state.sourceMode);
+}));
 $("pin-note").addEventListener("click", () => {
   if (!state.note) return;
   const node = state.data.nodes.find(n => n.id === state.note.id);
   void run(() => togglePin(state.note.id, !node?.pinned));
 });
+for(const control of [$("draw-note"),$("ribbon-drawing")])control?.addEventListener("pointerdown",event=>{if(!state.sourceMode)event.preventDefault();});
 $("draw-note").addEventListener("click", () => {
-  if (state.note && !state.note.trashed) void run(() => showDrawing({noteId: state.note.id}));
+  if (state.note && !state.note.trashed && !state.note.locked) void run(() => showDrawing(captureDrawingDraft()));
 });
+let folderTarget = "", folderAction = "", folderDeletePreview = null, folderSequence = 0;
+function expandFolder(path) {
+  const parts = path.split("/");
+  for (let i=1;i<=parts.length;i++) state.folders.add(parts.slice(0,i).join("/"));
+}
+function setFolderMode(action) {
+  folderAction = action; folderDeletePreview = null; ++folderSequence;
+  const deleting = action === "delete", editing = Boolean(action) && !deleting;
+  $("folder-actions").hidden = Boolean(action);
+  $("folder-name-fields").hidden = !editing;
+  $("folder-name").required = editing;
+  $("folder-submit").hidden = !action;
+  $("folder-submit").disabled = deleting;
+  $("folder-submit").textContent = deleting ? "Delete folder" : "Save";
+  $("folder-submit").classList.toggle("danger", deleting);
+  $("folder-submit").classList.toggle("primary", !deleting);
+  $("folder-delete-summary").hidden = !deleting;
+  $("folder-delete-summary").textContent = "Checking folder contents…";
+  $("folder-error").hidden = true;
+  $("folder-heading").textContent = deleting ? "Delete folder?" : action === "rename" ? "Rename folder" : action ? "New folder" : "Folder actions";
+  $("folder-location").textContent = folderTarget ? folderTarget.replaceAll("/", " / ") : "Notes (root)";
+  $("folder-name").value = action === "rename" ? folderTarget.split("/").at(-1) : "";
+  $("folder-cancel").textContent = action ? "Cancel" : "Close";
+  if(editing) { $("folder-name").focus(); $("folder-name").select(); }
+}
+function openFolderManager(path = "", action = "") {
+  if (!state.unlocked || state.trash || $("folder-dialog").open) return;
+  folderTarget = path;
+  $("folder-dialog").showModal();
+  setFolderMode(action);
+}
+async function previewFolderDelete() {
+  if (!folderTarget || !$("folder-dialog").open) return;
+  setFolderMode("delete");
+  const sequence = folderSequence, target = folderTarget, session = state.session;
+  try {
+    if (!await flush()) throw new Error("Save the open note first.");
+    await state.fieldWrites;
+    const result = await request("/folders", {body:{action:"delete-preview",folder:target}});
+    if (folderSequence !== sequence || !$("folder-dialog").open || state.session !== session || !state.unlocked) return;
+    if (result.folder !== target || !result.token || ![result.noteCount,result.fileCount,result.folderCount].every(n=>Number.isSafeInteger(n)&&n>=0)) throw new Error("Invalid folder preview. Nothing was deleted.");
+    folderDeletePreview = result;
+    $("folder-delete-summary").textContent = `${result.folderCount} folder(s), ${result.noteCount} note(s), ${result.fileCount} standalone file(s). Notes and files move to Trash and can be restored; empty folders are removed. This does not permanently delete notes or files.`;
+    $("folder-submit").disabled = false;
+    $("folder-cancel").focus();
+  } catch(error) {
+    if (folderSequence !== sequence || !$("folder-dialog").open) return;
+    $("folder-delete-summary").textContent = "Nothing was deleted.";
+    $("folder-error").textContent = error.message; $("folder-error").hidden = false;
+  }
+}
+function finishFolderDelete(result, target) {
+  const moved = new Set(result.ids || []), files = new Set(result.fileIds || []);
+  state.folders = new Set([...state.folders].filter(p=>p!==target&&!p.startsWith(target+"/")));
+  forgetNotes(moved);
+  invalidateTrashedItems([...moved,...files]);
+  state.tabs = state.tabs.filter(tab => !moved.has(tab.id) && !files.has(tab.id));
+  if (moved.has(viewer.active?.noteId) || files.has(viewer.active?.file?.id)) { viewer.close(); if(state.view === "file") setView("home"); }
+  if (moved.has(state.note?.id)) { clearEditor(); if(state.view === "note") setView("home"); }
+  renderTabs();
+}
+$("create-folder").addEventListener("click", () => openFolderManager("", "create"));
+$("folder-close").addEventListener("click", () => $("folder-dialog").close());
+$("folder-cancel").addEventListener("click", () => $("folder-dialog").close());
+$("folder-dialog").addEventListener("close", () => { ++folderSequence; folderDeletePreview=null; });
+$("folder-new-note").addEventListener("click", () => { const path=folderTarget; $("folder-dialog").close(); openCreateDialog("",path); });
+$("folder-new-child").addEventListener("click", () => setFolderMode("create"));
+$("folder-rename").addEventListener("click", () => setFolderMode("rename"));
+$("folder-delete").addEventListener("click", () => void previewFolderDelete());
+$("folder-form").addEventListener("submit", async event => {
+  event.preventDefault(); if(!folderAction || $("folder-submit").disabled) return;
+  $("folder-submit").disabled = true; $("folder-error").hidden = true;
+  const session = state.session, target = folderTarget, action = folderAction, sequence = folderSequence;
+  const deleting = action === "delete";
+  try {
+    if (!await flush()) throw new Error("Save the open note first.");
+    await state.fieldWrites;
+    if (!state.unlocked || state.session!==session || folderSequence!==sequence || !$("folder-dialog").open) return;
+    if(deleting && !folderDeletePreview?.token) throw new Error("Review the folder before deleting.");
+    const body = deleting ? {action,folder:target,token:folderDeletePreview.token} : {action,[action==="rename"?"folder":"parent"]:target,name:$("folder-name").value};
+    // Keep the dialog open while the confirmed mutation is in flight.
+    $("folder-close").disabled = $("folder-cancel").disabled = true;
+    const result = await request("/folders", {body});
+    if(!state.unlocked || state.session!==session) return;
+    if(deleting) finishFolderDelete(result,target);
+    else {
+      if(action==="rename") {
+        state.folders = new Set([...state.folders].map(p=>p===target||p.startsWith(target+"/")?result.folder+p.slice(target.length):p));
+        if(state.note && result.updated?.includes(state.note.id)) {
+          const id=state.note.id;
+          const note=await request(`/notes/${id}`);
+          if(state.note?.id===id && state.session===session) renderEditor(note);
+        }
+      }
+      expandFolder(result.folder);
+    }
+    state.tag=null; $("search").value="";
+    await refresh(); if(state.library==="files") await refreshFiles();
+    if(folderSequence===sequence) $("folder-dialog").close();
+    status(deleting ? "Folder deleted. Notes and files moved to Trash." : action==="rename"?"Folder renamed.":"Folder created.");
+  } catch(error) {
+    if (folderSequence!==sequence || !$("folder-dialog").open) return;
+    if (deleting) { folderDeletePreview=null; $("folder-delete-summary").textContent="Close and review the folder again before retrying."; }
+    $("folder-error").textContent=error.message; $("folder-error").hidden=false;
+  }
+  finally {
+    $("folder-close").disabled = $("folder-cancel").disabled = false;
+    if(folderSequence===sequence) $("folder-submit").disabled=deleting&&!folderDeletePreview;
+  }
+});
+$("folder-dialog").addEventListener("cancel", event=>{if($("folder-close").disabled)event.preventDefault();});
 $("create-note").addEventListener("click", () => openCreateDialog());
 $("cancel-create").addEventListener("click", () => $("create-dialog").close());
 $("create-form").addEventListener("submit", async e => {
@@ -3151,7 +4111,16 @@ $("create-form").addEventListener("submit", async e => {
     try {
       const draft = {title: $("new-title").value};
       if (eventDate) draft.eventDate = eventDate;
-      const [id] = await newNotes([draft]);
+      const folder = $("new-note-folder").value;
+      let id;
+      if (folder) {
+        if (!await flush()) throw new Error("Save the open note first.");
+        await state.fieldWrites;
+        const result = await request("/folders", {body:{action:"note",folder,note:draft}});
+        [id] = result.ids;
+        expandFolder(folder); state.tag = null; $("search").value = "";
+        await refresh();
+      } else [id] = await newNotes([draft]);
       $("create-dialog").close();
       await openNote(id, !eventDate, "note");
       if (eventDate && state.note?.id === id) $("prop-reminder").focus();
@@ -3175,24 +4144,15 @@ $("trash").addEventListener("click", () => void run(async () => {
   viewer.close();
   clearEditor(); setView("map");
   state.trash = !state.trash;
+  state.data = {nodes: [], files: [], edges: [], hits: []};
   setLibrary("notes"); state.tag = null; state.focused = false;
+  renderGraph();
   await refresh();
 }));
 async function moveFolderToTrash(entry) {
-  if (!entry.ids?.length || !window.confirm(`Move ${entry.ids.length} notes in “${entry.title}” to Trash? They can be restored.`)) return;
-  if (!await flush()) return;
-  await viewer.flush();
-  await state.fieldWrites;
-  const {ids} = await request("/trash", {body: {action: "move-notes", ids: entry.ids}});
-  const moved = new Set(ids);
-  forgetNotes(moved);
-  state.tabs = state.tabs.filter(tab => !moved.has(tab.id));
-  if (moved.has(viewer.active?.noteId)) { viewer.close(); if (state.view === "file") setView("home"); }
-  if (moved.has(state.note?.id)) { clearEditor(); if (state.view === "note") setView("home"); }
-  await refresh();
-  if (state.library === "files") await refreshFiles();
-  renderTabs();
-  status(`${ids.length} notes moved to Trash.`);
+  if (!entry.id || $("folder-dialog").open) return;
+  openFolderManager(entry.id);
+  await previewFolderDelete();
 }
 function moveDroppedItem(entry) {
   if (entry.kind === "folder") void run(() => moveFolderToTrash(entry));
@@ -3210,16 +4170,13 @@ $("reload-note").addEventListener("click", () => void run(async () => {
   if (state.note?.id === id && state.editVersion === version) renderEditor(full);
 }));
 
-$("menu-folder").addEventListener("click", () => $("folder-input").click());
-$("map-import").addEventListener("click", () => $("folder-input").click());
-$("folder-input").addEventListener("change", () => {
-  const files = Array.from($("folder-input").files); $("folder-input").value = "";
-  void run(() => importFolder(files));
-});
 const fileMenu = $("file-menu");
 const stageBar = fileMenu.closest(".stage-bar");
 const compactActions = $("compact-actions");
-const workspaceActions = ["focus-timer", "toggle-split", "toggle-zen", "cycle-theme", "open-a11y", "language-menu", "emergency-lock"].map($).filter(Boolean);
+const workspaceActions = ["focus-timer", "toggle-zen", "language-menu"].map($);
+const workspaceSettings = ["cycle-theme", "open-a11y", "emergency-lock"].map($);
+compactActions.append(...workspaceSettings);
+compactActions.hidden = false;
 let compactMode;
 function placeWorkspaceActions() {
   const width = stageBar.clientWidth;
@@ -3232,7 +4189,6 @@ function placeWorkspaceActions() {
   const focused = document.activeElement;
   if (compact) compactActions.append(...workspaceActions);
   else fileMenu.before(...workspaceActions);
-  compactActions.hidden = !compact;
   if (compact && workspaceActions.includes(focused)) {
     fileMenu.open = true;
     focused.focus();
@@ -3242,31 +4198,7 @@ new ResizeObserver(placeWorkspaceActions).observe(stageBar);
 placeWorkspaceActions();
 
 const noteMore = $("note-more"), noteBar = noteMore.closest(".note-bar");
-const secondaryNoteActions = ["note-ai-chat", "note-mind-new", "word-goal-btn", "voice-note", "pin-note", "lock-note-btn", "share-note", "study-note", "note-history", "print-note", "draw-note", "toggle-source"].map($);
-const noteActionHomes = secondaryNoteActions.map(el => {
-  const marker = document.createComment(el.id); el.before(marker); return marker;
-});
-let compactNoteMode;
-function placeNoteActions() {
-  const width = noteBar.clientWidth;
-  if (!width) return;
-  const compact = width < 850;
-  if (compact === compactNoteMode) return;
-  compactNoteMode = compact;
-  const focused = document.activeElement;
-  if (compact) {
-    $("note-more-actions").append(...secondaryNoteActions);
-    noteMore.hidden = false;
-    if (secondaryNoteActions.includes(focused)) { noteMore.open = true; focused.focus(); }
-  } else {
-    noteMore.open = false;
-    secondaryNoteActions.forEach((el, i) => noteActionHomes[i].after(el));
-    noteMore.hidden = true;
-    if (secondaryNoteActions.includes(focused)) focused.focus();
-  }
-}
-new ResizeObserver(placeNoteActions).observe(noteBar);
-placeNoteActions();
+noteMore.hidden = false;
 function positionNoteActions() {
   if (!noteMore.open || noteMore.hidden) return;
   const anchor = noteMore.querySelector("summary").getBoundingClientRect();
@@ -3326,11 +4258,14 @@ for (const menu of [fileMenu, $("language-menu"), noteMore]) menu.addEventListen
   }
 });
 // Lightweight popups dismiss on a genuine backdrop press; never discard unsaved editors/forms.
-const lightDismiss = new Set(["note-cover-dialog", "template-dialog", "cmd-dialog", "timer-dialog", "search-dialog", "a11y-dialog", "account-dialog"]);
+const lightDismiss = new Set(["note-cover-dialog", "template-dialog", "cmd-dialog", "timer-dialog", "search-dialog", "a11y-dialog", "account-dialog", "calculator-dialog"]);
 let backdropPress = null;
 function onBackdrop(event) {
   const dialog = event.target;
-  if (!(dialog instanceof HTMLDialogElement) || !dialog.open || !lightDismiss.has(dialog.id)) return false;
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return false;
+  if (dialog.id === "folder-dialog") {
+    if (folderAction || $("folder-submit").disabled) return false;
+  } else if (!lightDismiss.has(dialog.id)) return false;
   const rect = dialog.getBoundingClientRect();
   return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
 }
@@ -3348,67 +4283,214 @@ async function exportUnencrypted(path, filename) {
 }
 $("export").addEventListener("click", () => void run(() => exportUnencrypted("/export", "MemoryMap-Markdown.zip")));
 $("export-portable").addEventListener("click", () => void run(() => exportUnencrypted("/export/portable", "MemoryMap-Portable.zip")));
-let importFormat = "markdown";
-for (const format of ["markdown", "web"]) {
-  $(`import-${format}-zip`).addEventListener("click", () => {
-    importFormat = format;
-    $("import-zip-file").click();
+// Import: preserve native file handles until the upload is finished. Use a
+// visible input and explicit submit rather than a hidden synthetic picker click.
+const IMPORT_INPUTS = {zip:"import-zip-file",files:"import-files",folder:"folder-input"};
+const MAX_IMPORT_BYTES = 2 * 1024 ** 3;
+const MAX_ZIP_DIRECTORY = 64 * 1024 ** 2;
+let importMode = "zip", importBusy = false;
+const importDialog = $("import-choice-dialog");
+function readImportBlob(blob) {
+  // FileReader fallback for older native web views.
+  if (typeof blob.arrayBuffer === "function") return blob.arrayBuffer();
+  return new Promise((resolve,reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("The selected file could not be read. Make sure it is downloaded to your device."));
+    reader.onabort = () => reject(new Error("Reading the selected file was interrupted."));
+    reader.readAsArrayBuffer(blob);
   });
 }
-$("import-zip-file").addEventListener("change", event => {
-  const file = event.target.files[0];
-  event.target.value = "";
-  if (!file || state.upload) return;
-  const format = importFormat;
-  void run(async () => {
-    if (!await flush() || !state.unlocked) return;
-    const controller = new AbortController();
-    state.upload = controller;
-    state.folderImport = true;
-    updatePickers();
-    const source = file.name.replace(/\.zip$/i, "").slice(0, 255);
-    const query = new URLSearchParams({source, format});
-    status("Importing ZIP…");
+async function classifyImportZip(file) {
+  const invalid = () => new Error("This is not a complete, supported ZIP archive. Please choose the original ZIP file.");
+  if (file.size < 22) throw invalid();
+  if (file.size > MAX_IMPORT_BYTES) throw new Error("This ZIP exceeds the 2 GiB import limit. Split it into smaller ZIP files.");
+  const tailOffset = Math.max(0, file.size - 65557);
+  const tail = new DataView(await readImportBlob(file.slice(tailOffset)));
+  let end = -1;
+  for (let i = tail.byteLength - 22; i >= 0; i--) {
+    if (tail.getUint32(i, true) === 0x06054b50 && i + 22 + tail.getUint16(i + 20, true) === tail.byteLength) {end = i; break;}
+  }
+  if (end < 0 || tail.getUint16(end + 4, true) || tail.getUint16(end + 6, true)) throw invalid();
+  let count = tail.getUint16(end + 10, true), onDisk = tail.getUint16(end + 8, true), size = tail.getUint32(end + 12, true), offset = tail.getUint32(end + 16, true), directoryEnd = tailOffset + end;
+  // ZIP64 is common when archives are created by certain backup tools, even
+  // when the actual archive is small. Avoid BigInt dependency in old WebKit.
+  const read64 = (view, at) => {const low=view.getUint32(at,true), high=view.getUint32(at+4,true);const n=high*4294967296+low;if(!Number.isSafeInteger(n))throw invalid();return n;};
+  if (count === 65535 || onDisk === 65535 || size === 4294967295 || offset === 4294967295) {
+    const locatorAt = directoryEnd - 20;
+    if (locatorAt < 0) throw invalid();
+    const locator = new DataView(await readImportBlob(file.slice(locatorAt, directoryEnd)));
+    if (locator.getUint32(0,true)!==0x07064b50 || locator.getUint32(4,true)!==0 || locator.getUint32(16,true)!==1) throw invalid();
+    const headerAt=read64(locator,8);
+    if (headerAt+56>locatorAt) throw invalid();
+    const header=new DataView(await readImportBlob(file.slice(headerAt,headerAt+56)));
+    if(header.getUint32(0,true)!==0x06064b50 || read64(header,4)<44 || headerAt+12+read64(header,4)!==locatorAt || header.getUint32(16,true)||header.getUint32(20,true))throw invalid();
+    onDisk=read64(header,24);count=read64(header,32);size=read64(header,40);offset=read64(header,48);directoryEnd=headerAt;
+  }
+  if (!count) throw new Error("This ZIP is empty. Choose an archive containing notes or files.");
+  if (count > 20000) throw new Error("This ZIP contains more than 20,000 entries. Split it into smaller ZIP files.");
+  if (count !== onDisk || size > MAX_ZIP_DIRECTORY || offset+size!==directoryEnd) throw invalid();
+  const directory = new DataView(await readImportBlob(file.slice(offset,offset+size)));
+  const decoder=new TextDecoder();let pos=0, web=false, locked=false;
+  const names=new Set();
+  for(let i=0;i<count;i++) {
+    if(pos+46>size||directory.getUint32(pos,true)!==0x02014b50)throw invalid();
+    const flags=directory.getUint16(pos+8,true),nameSize=directory.getUint16(pos+28,true),extraSize=directory.getUint16(pos+30,true),commentSize=directory.getUint16(pos+32,true);
+    const next=pos+46+nameSize+extraSize+commentSize;
+    if(!nameSize||next>size||directory.getUint16(pos+34,true))throw invalid();
+    const name=decoder.decode(new Uint8Array(directory.buffer,pos+46,nameSize));
+    const metadata=name.startsWith("__MACOSX/")||name.split("/").some(part=>part.startsWith("."));
+    if(!metadata) {if(flags&1)locked=true;names.add(name);if(/\.(?:html?|csv)$/i.test(name))web=true;}
+    pos=next;
+  }
+  if(pos!==size)throw invalid();
+  if(locked)throw new Error("This ZIP uses external password protection. Extract it privately with its original password, then import the extracted folder. Memory Map transfer protection is a different format.");
+  if(names.has("payload.enc")) {
+    if(!names.has("manifest.json"))throw new Error("The encrypted Memory Map transfer ZIP is incomplete.");
+    // The backend enforces the exact encrypted transfer schema. No unsafe fallback.
+    return "encrypted";
+  }
+  if(names.has("xotira/vault.xotira"))return "portable";
+  return web?"web":"markdown";
+}
+function importSummary(counts) {
+  const notes=counts.notes||0, files=counts.files??counts.attachments??0, existing=counts.existing||0;
+  return `Imported ${notes} notes and ${files} files · ${existing} already imported.`
+    +(counts.converted?` ${counts.converted} HTML notes converted.`:"")
+    +(counts.csvRows?` ${counts.csvRows} CSV rows converted.`:"")
+    +(counts.unconverted?` ${counts.unconverted} original files kept.`:"")
+    +(counts.skipped?` ${counts.skipped} skipped.`:"")
+    +(counts.frontmatterWarnings?` Original YAML kept in ${counts.frontmatterWarnings} notes.`:"");
+}
+async function showImportedContent(counts, source="") {
+  state.trash=false;state.tag=null;state.focused=false;state.graphFocusId=null;
+  state.graphGroup="";state.graphOrphans=false;state.showMapFiles=true;
+  $("search").value="";$("file-search").value="";
+  if(source)state.folders.add(source);
+  await refresh();
+  if (!state.unlocked) return;
+  const onlyFiles = !(counts.notes>0) && (counts.files??counts.attachments??0)>0;
+  setLibrary(onlyFiles?"files":"notes");
+  if(onlyFiles) await refreshFiles();
+  setView("map");
+  if(!state.sidebar) $("toggle-sidebar").click();
+  graph.reheat();graph.fit();
+}
+function importMessage(message,error=false) {
+  const el=$("import-result");el.textContent=message;el.hidden=!message;el.classList.toggle("error",error);
+  status(message,error);
+}
+function updateImportForm() {
+  for(const el of importDialog.querySelectorAll("[data-import-mode]")) {el.setAttribute("aria-pressed",String(el.dataset.importMode===importMode));el.disabled=importBusy;}
+  for(const el of importDialog.querySelectorAll("[data-import-panel]"))el.hidden=el.dataset.importPanel!==importMode;
+  for(const id of Object.values(IMPORT_INPUTS)) {$(id).disabled=!importBusy&&Boolean(state.upload);$(id).style.pointerEvents=importBusy?"none":"";}
+  const list=$(IMPORT_INPUTS[importMode]).files;
+  $("import-selection").textContent=list?.length?(list.length===1?list[0].name:`${list.length} files selected`):"No file selected.";
+  $("import-choice-submit").disabled=importBusy||Boolean(state.upload)||!list?.length;
+  $("import-choice-close").disabled=importBusy;$("import-choice-cancel").disabled=importBusy;
+}
+function selectImportMode(mode) {
+  if(importBusy)return;
+  importMode=mode;$("import-result").hidden=true;updateImportForm();
+}
+function openImportDialog(mode="zip") {
+  if(!state.unlocked||state.upload||importBusy){status("Finish the current import and unlock your vault first.",true);return;}
+  $("file-menu").open=false;
+  if($("account-dialog").open)$("account-dialog").close();
+  if(!importDialog.open) {for(const id of Object.values(IMPORT_INPUTS))$(id).value="";importDialog.showModal();}
+  selectImportMode(mode);
+}
+for(const [id,mode] of [["import-zip","zip"],["settings-import-zip","zip"],["folder-picker","zip"],["menu-folder","folder"],["map-import","folder"],["settings-import-folder","folder"],["settings-import-files","files"],["import","files"]])$(id).addEventListener("click",()=>openImportDialog(mode));
+for(const el of importDialog.querySelectorAll("[data-import-mode]"))el.addEventListener("click",()=>selectImportMode(el.dataset.importMode));
+for(const id of Object.values(IMPORT_INPUTS))$(id).addEventListener("change",()=>{$("import-result").hidden=true;updateImportForm();});
+for(const id of ["import-choice-close","import-choice-cancel"])$(id).addEventListener("click",()=>{if(!importBusy)importDialog.close();});
+importDialog.addEventListener("cancel",e=>{if(importBusy)e.preventDefault();});
+// A cancelled file chooser does not clear the selection; close clears it only
+// after the form has completed, or after the transfer input is no longer needed.
+$("import-choice-form").addEventListener("submit",event=>{
+  event.preventDefault();
+  if(importBusy||state.upload||!state.unlocked)return;
+  const mode=importMode, input=$(IMPORT_INPUTS[mode]), files=Array.from(input.files||[]);
+  if(!files.length){importMessage("Choose a file or folder first.",true);return;}
+  importBusy=true;updateImportForm();
+  const session=state.session;
+  void (async()=>{
+    let controller=null;
     try {
-      const counts = await request(`/import/zip?${query}`, {file, signal: controller.signal});
-      state.trash = false;
-      state.tag = null;
-      state.focused = false;
-      state.folders.add(source);
-      await refresh();
-      setLibrary("notes");
-      setView("map");
-      status(`${counts.notes} notes · ${counts.files} files · ${counts.existing} already imported. `
-        + `Converted ${counts.converted} HTML notes and ${counts.csvRows || 0} CSV rows. `
-        + `Original files kept: ${counts.unconverted}. Skipped: ${counts.skipped}.`
-        + (counts.frontmatterWarnings ? ` Original YAML kept in ${counts.frontmatterWarnings} notes.` : ""));
-    } finally {
-      if (state.upload === controller) {
-        state.upload = null;
-        state.folderImport = false;
+      importMessage("Preparing import…");
+      if(!await flush())throw new Error("The open note could not be saved. Save it before importing.");
+      if(!state.unlocked||state.session!==session)return;
+      if(mode==="folder") {
+        const message=await importFolder(files);if(state.session!==session||!state.unlocked)return;
+        importMessage(message||"Folder imported.");
+      } else if(mode==="files") {
+        const notes=await Promise.all(files.map(async f=>{
+          if(!/\.(md|markdown|txt)$/i.test(f.name))throw new Error("Choose .md, .markdown or .txt files. To import documents and other attachments, use a ZIP or folder.");
+          if(f.size>2*1024**2)throw new Error(`${f.name} is too large for an individual text note. Import it as a file in a ZIP or folder.`);
+          const bytes=await readImportBlob(f);let body=new TextDecoder().decode(bytes);
+          if(bytes.byteLength>=2){const v=new Uint8Array(bytes);if(v[0]===255&&v[1]===254)body=new TextDecoder("utf-16le").decode(bytes);else if(v[0]===254&&v[1]===255)body=new TextDecoder("utf-16be").decode(bytes);}
+          return {title:f.name.replace(/\.(md|markdown|txt)$/i,""),body,useAvailableTitle:true};
+        }));
+        if(!state.unlocked||state.session!==session)return;
+        const ids=await newNotes(notes);await showImportedContent({notes:ids.length,files:0});
+        importMessage(`Imported ${ids.length} notes.`);
+      } else {
+        const file=files[0];controller=new AbortController();state.upload=controller;state.folderImport=true;updatePickers();
+        importMessage("Checking ZIP…");
+        const format=await classifyImportZip(file);
+        if(!state.unlocked||state.session!==session||controller.signal.aborted)return;
+        if(format==="encrypted"){
+          // Small files are copied to memory before the native picker is closed.
+          const transfer=file.size<=32*1024**2?new File([await readImportBlob(file)],file.name,{type:"application/zip"}):file;
+          if(state.unlocked&&state.session===session){importDialog.close();openTransferDialog("import",transfer);}
+          return;
+        }
+        if(format==="portable")throw new Error("This is a full portable vault backup, not a notes ZIP. Restore its encrypted snapshot separately or export Notes & attachments (.zip) from the original vault.");
+        const source=file.name.replace(/\.zip$/i,"").slice(0,255)||"Imported notes";
+        importMessage("Importing ZIP…");
+        // Copy modest archives to a plain Blob so WebKit does not depend on a
+        // security-scoped file handle or a changed file input during fetch.
+        const payload=file.size<=32*1024**2?new Blob([await readImportBlob(file)],{type:"application/octet-stream"}):file;
+        if(!state.unlocked||state.session!==session||controller.signal.aborted)return;
+        const counts=await request(`/import/zip?${new URLSearchParams({source,format})}`,{file:payload,signal:controller.signal});
+        if(!state.unlocked||state.session!==session)return;
+        await showImportedContent(counts,source);
+        importMessage(importSummary(counts));
       }
-      updatePickers();
+      input.value="";
+    } catch(error) {
+      if(state.unlocked&&state.session===session)importMessage(error.message||"Import failed. Check the selected file and try again.",true);
+    } finally {
+      if(state.upload===controller&&controller){state.upload=null;state.folderImport=false;}
+      importBusy=false;updatePickers();updateImportForm();
     }
-  });
+  })();
 });
 $("export-brain").addEventListener("click", () => void run(() => exportUnencrypted("/export/brain", "MemoryMap-Brain.json")));
-$("import").addEventListener("click", () => $("import-files").click());
-$("import-files").addEventListener("change", () => {
-  const files = Array.from($("import-files").files); $("import-files").value = "";
-  if (!files.length) return;
-  void run(async () => {
-    const notes = await Promise.all(files.map(async f => ({title: f.name.replace(/\.(md|markdown|txt)$/i, ""), body: await f.text()})));
-    const ids = await newNotes(notes);
-    await openNote(ids[0], false, "note");
-  });
-});
-
+$("export-ai-workspace").addEventListener("click", () => void run(() => exportUnencrypted("/export/ai-workspace", "MemoryMap-AI-Workspace.zip")));
+$("copy-ai-note").addEventListener("click", () => void run(async () => {
+  const note = state.note?.id;
+  if (!note) throw new Error("Open a note to copy it for AI.");
+  if (!await flush()) return;
+  const {text} = await request(`/notes/${note}?view=ai-copy`);
+  await navigator.clipboard.writeText(text);
+  status("Current note copied as Markdown.");
+}));
+// The inspector's native input can be opened directly, bypassing toolbar
+// commands. Capture the same position before its label transfers focus.
+const inspectorPicker=$("attachment-file").closest("label");
+const rememberInspectorAttachment=event=>{try{attachmentPlacement=captureAttachmentPoint();if(!attachmentPlacement)throw new Error("Open an editable note first.");}catch(error){event.preventDefault();attachmentPlacement=null;status(error.message,true);}};
+inspectorPicker?.addEventListener("pointerdown",rememberInspectorAttachment);
+$("attachment-file").addEventListener("keydown",event=>{if(event.key==="Enter"||event.key===" ")rememberInspectorAttachment(event);});
 for (const id of ["attachment-file", "library-file-input"]) {
   $(id).addEventListener("change", () => {
     const files = Array.from($(id).files); $(id).value = "";
-    void run(() => attachFiles(files));
+    const placement = id === "attachment-file" ? attachmentPlacement : null;
+    attachmentPlacement = null;
+    void run(() => attachFiles(files, placement));
   });
 }
+$("attachment-file").addEventListener("cancel", () => { attachmentPlacement = null; });
 
 // Both close controls flush the captured viewer before releasing its resources.
 async function closeFileTab() {
@@ -3442,8 +4524,8 @@ async function closeFileTab() {
 $("viewer-close").addEventListener("click", () => void run(closeFileTab));
 $("tab-file-close").addEventListener("click", () => void run(closeFileTab));
 $("note-attachments").addEventListener("click", () => {
-  if (!$("note-inline-files").hidden) $("note-inline-files").scrollIntoView({block: "start", behavior: "smooth"});
-  else { setInspector(true); $("files").focus({preventScroll: true}); }
+  setInspector(true);
+  $("files").focus({preventScroll: true});
 });
 $("viewer-trash").addEventListener("click", () => {
   if (viewer.active) {
@@ -3477,7 +4559,7 @@ resizePane(ws, $("library-splitter"), ws.querySelector(".library"), ws.querySele
 resizePane(ws, $("inspector-splitter"), ws.querySelector(".editor"), ws.querySelector(".library"), "--inspector-width", -1, 200);
 
 document.addEventListener("keydown", e => {
-  if (!state.unlocked || !(e.metaKey || e.ctrlKey)) return;
+  if (e.defaultPrevented || !state.unlocked || !(e.metaKey || e.ctrlKey) || materialRoot(e.target)) return;
   const k = e.key.toLowerCase();
   if (k === "k" && e.shiftKey) { e.preventDefault(); openVaultSearch(); }
   else if (k === "k" || k === "p") { e.preventDefault(); cmdPalette.open(); }
@@ -3673,19 +4755,23 @@ $("share-form")?.addEventListener("submit", event => {
 
 // v24: Encrypted Account-to-Account ZIP Transfer Dialog
 const transferDialog = $("transfer-dialog");
-let transferMode = "export";
-function openTransferDialog(mode) {
+let transferMode = "export", transferImportFile = null;
+function openTransferDialog(mode, file = null) {
+  transferImportFile = file;
   transferMode = mode;
   $("transfer-error").hidden = true;
   $("transfer-passphrase").value = "";
-  $("transfer-file").value = "";
+  $("transfer-file-name").textContent = file?.name || "";
   const isExport = mode === "export";
-  $("transfer-heading").textContent = isExport ? "Send encrypted ZIP to another account" : "Import encrypted account ZIP";
+  $("transfer-heading").textContent = isExport ? "Share encrypted ZIP" : "Unlock encrypted ZIP";
   $("transfer-desc").textContent = isExport
-    ? "Creates an AES-256-GCM + Argon2id encrypted ZIP with zero plaintext. Share the ZIP and passphrase separately with the receiving account."
-    : "Decrypts and imports an encrypted Memory map Transfer ZIP into your current vault.";
+    ? "Creates a protected copy of your notes and files. Share the ZIP and its separate passphrase securely."
+    : "This file is a protected Memory Map transfer. Enter the passphrase that was set when it was exported. Regular ZIP imports do not require this step.";
   $("transfer-file-wrap").hidden = isExport;
-  $("transfer-file").required = !isExport;
+  $("transfer-passphrase-label").textContent = isExport ? "Create a ZIP passphrase" : "Original ZIP passphrase";
+  $("transfer-passphrase-help").textContent = isExport ? "At least 8 characters. This is separate from your vault password; keep it to open the ZIP later." : "Use the original ZIP passphrase, not a new password or your Google password.";
+  $("transfer-passphrase").minLength = isExport ? 8 : 1;
+  $("transfer-passphrase").autocomplete = isExport ? "new-password" : "off";
   $("transfer-scope-wrap").hidden = !isExport;
   $("transfer-conflict-wrap").hidden = isExport;
   const currentOpt = $("transfer-scope")?.querySelector('option[value="current"]');
@@ -3698,7 +4784,7 @@ function openTransferDialog(mode) {
   $("transfer-passphrase").focus();
 }
 $("export-encrypted-zip")?.addEventListener("click", () => openTransferDialog("export"));
-$("import-encrypted-zip")?.addEventListener("click", () => openTransferDialog("import"));
+transferDialog.addEventListener("close", () => {transferImportFile = null;$("transfer-passphrase").value = "";$("transfer-file-name").textContent = "";});
 for (const id of ["transfer-close", "transfer-cancel"]) $(id)?.addEventListener("click", () => transferDialog.close());
 $("transfer-form")?.addEventListener("submit", event => {
   event.preventDefault();
@@ -3721,7 +4807,7 @@ $("transfer-form")?.addEventListener("submit", event => {
         transferDialog.close();
         status("Encrypted account transfer ZIP created.");
       } else {
-        const file = $("transfer-file").files[0];
+        const file = transferImportFile;
         if (!file) throw new Error("Choose an encrypted transfer ZIP file.");
         const conflict = $("transfer-conflict").value;
         const passBytes = new TextEncoder().encode(passphrase);
@@ -3741,7 +4827,7 @@ $("transfer-form")?.addEventListener("submit", event => {
         const result = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(result.error || `Import failed (${response.status}).`);
         transferDialog.close();
-        await refresh();
+        await showImportedContent(result);
         status(`Imported ${result.notes} notes · ${result.attachments} attachments (${result.renamed} renamed, ${result.skipped} skipped).`);
       }
     } catch (error) {
@@ -3862,11 +4948,15 @@ for (const id of ["clipper-close", "clip-cancel"]) $(id)?.addEventListener("clic
 
 const mirrorDialog = $("mirror-dialog");
 function renderMirrorStatus(cfg) {
-  $("mirror-dir").value = cfg.dir || "";
+  $("mirror-dir").value = cfg.dir || cfg.suggestedDir || "";
   $("mirror-enabled").checked = Boolean(cfg.enabled);
   $("mirror-status").textContent = cfg.lastSync
     ? `Last synced: ${cfg.lastSync.replace("T", " ")} (${cfg.files || 0} files)`
     : "Not synced yet.";
+  if (cfg.error) {
+    $("mirror-error").textContent = cfg.error;
+    $("mirror-error").hidden = false;
+  }
 }
 $("open-mirror")?.addEventListener("click", () => void run(async () => {
   $("mirror-error").hidden = true;
@@ -3881,6 +4971,9 @@ $("mirror-form")?.addEventListener("submit", event => {
   $("mirror-error").hidden = true;
   void (async () => {
     try {
+      if (!await flush()) throw new Error("Save the open note first.");
+      await state.fieldWrites;
+      if ($("mirror-enabled").checked && !window.confirm("This creates a continuously updated, unencrypted copy of your notes. Continue?")) return;
       const cfg = await request("/mirror/config", {
         body: {dir: $("mirror-dir").value.trim(), enabled: $("mirror-enabled").checked},
       });
@@ -3895,6 +4988,9 @@ $("mirror-form")?.addEventListener("submit", event => {
 $("mirror-sync-now")?.addEventListener("click", () => void (async () => {
   $("mirror-error").hidden = true;
   try {
+    if (!await flush()) throw new Error("Save the open note first.");
+    await state.fieldWrites;
+    if (!window.confirm("Write an unencrypted, readable copy to this folder?")) return;
     await request("/mirror/config", {
       body: {dir: $("mirror-dir").value.trim(), enabled: $("mirror-enabled").checked},
     });
@@ -3931,10 +5027,6 @@ $("clipper-form")?.addEventListener("submit", event => {
   })();
 });
 
-$("export-note-docx")?.addEventListener("click", () => void run(async () => {
-  if (!state.note) throw new Error("Open a note first to export as Word (.docx).");
-  await download(`/notes/${state.note.id}/export?format=docx`, `${state.note.title}.docx`);
-}));
 $("export-note-epub")?.addEventListener("click", () => void run(async () => {
   if (!state.note) throw new Error("Open a note first to export as eBook (.epub).");
   await download(`/notes/${state.note.id}/export?format=epub`, `${state.note.title}.epub`);
@@ -4198,7 +5290,12 @@ $("note-lock-form")?.addEventListener("submit", event => {
           body: {action: "unlock", password: $("note-lock-current").value},
         });
         noteLockDialog.close();
-        renderEditor(unlocked);
+        // Reopening a previously protected note reconciles its now-visible relations.
+        let note=unlocked;
+        try {
+          note=await request(`/notes/${unlocked.id}/sync-relationships`,{body:{revision:unlocked.revision}});
+        } catch(error) { status(error.message,true); }
+        if(state.note?.id===unlocked.id && state.unlocked) renderEditor(note);
         await refresh();
       } else {
         await request(`/notes/${state.note.id}/lock`, {
@@ -4239,8 +5336,12 @@ function showSettingsPane(pane) {
   for (const section of settingsPanes) section.hidden = section.dataset.settingsPane !== pane;
   if (pane === "data") {
     $("settings-export-status").textContent = "";
+    $("vault-location").textContent = "Loading storage location…";
+    const session=state.session;
+    request("/folders").then(data=>{if(state.unlocked && state.session===session) $("vault-location").textContent=data.vaultPath||"Storage location unavailable.";}).catch(()=>{if(state.session===session)$("vault-location").textContent="Storage location unavailable.";});
     const noteAvailable = Boolean(state.note && !state.note.locked);
-    for (const id of ["export-note-docx", "export-note-epub", "settings-export-pdf"]) $(id).disabled = !noteAvailable;
+    $("export-note-epub").disabled = !noteAvailable || Boolean(state.note?.trashed);
+    $("copy-ai-note").disabled = !noteAvailable || Boolean(state.note?.trashed);
   }
   if (pane !== "usage") clearOwnerStats();
 }
@@ -4267,11 +5368,6 @@ $("open-account").addEventListener("click", () => {
 });
 $("account-close").addEventListener("click", () => profileSettings.close());
 $("account-refresh").addEventListener("click", () => void run(refreshAccount));
-$("settings-export-pdf").addEventListener("click", () => {
-  profileSettings.close();
-  if (state.view !== "note") setView("note");
-  window.print();
-});
 for (const tab of settingsTabs) {
   tab.addEventListener("click", () => {
     const pane = tab.dataset.settingsTab;
@@ -4331,6 +5427,7 @@ $("gate-signout").addEventListener("click", () => {
 
 // Render only server-authorized aggregate data. Use text nodes, never HTML from the service.
 let ownerStatsSequence = 0;
+let ownerStatsController = null;
 const ownerStatsContent = $("owner-stats-content");
 function statsElement(tag, className, text) {
   const element = document.createElement(tag);
@@ -4369,11 +5466,13 @@ function renderOwnerStats(data) {
     ["New in 7 days", a.newLast7], ["Signed in during 30 days", a.signedInLast30],
   ]);
   const s = data.usage;
-  if (!s) {
+  if (!s || typeof s !== "object") {
     ownerStatsContent.append(statsElement("p", "agent-sub",
       data.usageError || "Usage statistics are temporarily unavailable. Account counts above are live."));
     return;
   }
+  if (s.installs === 0) ownerStatsContent.append(statsElement("p", "agent-sub",
+    "No installations have opted in to usage reporting yet. Account counts above are independent of usage reporting."));
   statsCards(ownerStatsContent, "Opt-in usage", [
     ["Reporting installations", s.installs], ["Active today", s.active?.today],
     ["Active in 7 days", s.active?.last7], ["Active in 30 days", s.active?.last30],
@@ -4394,25 +5493,35 @@ async function refreshOwnerStats() {
   const panel = $("owner-stats-panel");
   const status = $("owner-stats-status");
   const refresh = $("owner-stats-refresh");
+  ownerStatsController?.abort();
+  const controller = new AbortController();
+  ownerStatsController = controller;
   refresh.disabled = true;
-  status.textContent = "Loading…";
-  ownerStatsContent.replaceChildren();
+  status.textContent = "Loading verified owner reports…";
+  const timeout = setTimeout(() => controller.abort(), 30000);
   try {
-    const data = await request("/account/owner-stats");
+    const data = await request("/account/owner-stats", {signal: controller.signal});
     if (sequence !== ownerStatsSequence || !profileSettings.open || panel.hidden) return;
+    if (!data || !data.accounts || typeof data.accounts !== "object") throw new Error("Invalid owner report response. Retry Refresh.");
     renderOwnerStats(data);
-    status.textContent = data.usage ? "Updated just now" : "Account counts updated";
+    status.textContent = data.usage ? "Updated just now" : "Account counts updated · Usage unavailable";
   } catch (error) {
     if (sequence !== ownerStatsSequence || !profileSettings.open || panel.hidden) return;
-    status.textContent = error.message;
+    // Never keep private owner counts after an authorization denial.
+    if (error.status === 401 || error.status === 403) ownerStatsContent.replaceChildren();
+    const stale = ownerStatsContent.childElementCount ? " Last successful report shown." : "";
+    status.textContent = (controller.signal.aborted ? "Statistics request timed out. Select Refresh to retry." : error.message) + stale;
   } finally {
-    if (sequence === ownerStatsSequence) refresh.disabled = false;
+    clearTimeout(timeout);
+    if (sequence === ownerStatsSequence) { refresh.disabled = false; ownerStatsController = null; }
   }
 }
 $("owner-stats-refresh").addEventListener("click", () => void refreshOwnerStats());
 
 function clearOwnerStats() {
   ownerStatsSequence++;
+  ownerStatsController?.abort();
+  ownerStatsController = null;
   ownerStatsContent.replaceChildren();
   $("owner-stats-status").textContent = "";
   $("owner-stats-refresh").disabled = false;

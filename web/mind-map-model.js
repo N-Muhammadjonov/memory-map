@@ -162,6 +162,48 @@ export function mindLayout(map, measure = (_, width, height) => ({width, height}
   };
 }
 
+export function branchDirection(parent, child) {
+  const dx = child.x - parent.x;
+  const dy = child.y - parent.y;
+  if (Math.abs(dx) >= Math.abs(dy) * 0.6) return dx < 0 ? "left" : "right";
+  return dy < 0 ? "top" : "bottom";
+}
+
+/** Keep new topics aligned with the visible direction of an already dragged branch. */
+export function placeNewBranch(map, previous, selectedId, newId, sibling) {
+  const selected = previous.get(selectedId);
+  const parent = selected && previous.get(selected.topic.parent);
+  if (!parent || (!selected.topic.offset && !parent.topic.offset)) return;
+
+  const layout = mindLayout(map, (topic, width, height) => {
+    const measured = previous.get(topic.id);
+    return measured ? {width: measured.width, height: measured.height} : {width, height};
+  });
+  const positions = new Map(layout.nodes.map(node => [node.topic.id, node]));
+  const node = positions.get(newId);
+  const anchor = positions.get(selectedId);
+  if (!node || !anchor) return;
+  const direction = branchDirection(parent, selected);
+  const vertical = direction === "top" || direction === "bottom";
+  const axis = vertical ? "y" : "x";
+  const cross = vertical ? "x" : "y";
+  const depthSize = vertical ? "height" : "width";
+  const crossSize = vertical ? "width" : "height";
+  const sign = direction === "left" || direction === "top" ? -1 : 1;
+  const target = {x: anchor.x, y: anchor.y};
+  const step = Math.max(anchor[crossSize], node[crossSize]) + 16;
+  if (sibling) target[cross] += step;
+  else target[axis] += sign * ((anchor[depthSize] + node[depthSize]) / 2 + 52);
+  const occupied = layout.nodes.filter(other => other !== node);
+  while (occupied.some(other =>
+    Math.abs(other.x - target.x) < (other.width + node.width) / 2 + 8 &&
+    Math.abs(other.y - target.y) < (other.height + node.height) / 2 + 8)) {
+    target[cross] += step;
+  }
+  const clamp = value => Math.round(Math.max(-POSITION_LIMIT, Math.min(POSITION_LIMIT, value)));
+  node.topic.offset = [clamp(target.x - node.x), clamp(target.y - node.y)];
+}
+
 function plainMarkdown(value) {
   return value.replaceAll("\\", "\\\\").replace(/([\[\]<>*_#`])/g, "\\$1");
 }
