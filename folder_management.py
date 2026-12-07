@@ -478,6 +478,8 @@ def sync_relationship_note(v,note_id,expected):
 
 
 def install(app):
+    if getattr(app, '_memorymap_folder_api_installed', False):
+        return
     import markdown_mirror
     original_resolve=vault_links.LinkIndex.resolve
     @functools.wraps(original_resolve)
@@ -566,3 +568,4 @@ def install(app):
         else:fail('Invalid folder action.')
         return self.write_json(result,201 if action in ('create','note') else 200)
     app.Handler.handle_api=api
+    app._memorymap_folder_api_installed = True

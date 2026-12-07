@@ -111,6 +111,10 @@ STATIC = {
     "/properties.js": ("properties.js", "text/javascript"),
     "/vendor/marked.mjs": ("vendor/marked.mjs", "text/javascript"),
     "/vendor/katex.mjs": ("vendor/katex.mjs", "text/javascript"),
+    **{f"/{name}": (name, "text/javascript") for name in (
+        "material-format.js", "material-history.js", "material-review.js",
+        "pdf-studio.js", "print-preview.js", "word-model.js", "word-structure.js",
+    )},
     "/pdf/pdf.mjs": ("pdf/pdf.mjs", "text/javascript"),
     "/pdf/pdf.worker.mjs": ("pdf/pdf.worker.mjs", "text/javascript"),
 }
@@ -1510,6 +1514,13 @@ def restore_worker_stdio() -> None:
             raise RuntimeError("The isolated worker requires redirected standard streams.")
         fd = msvcrt.open_osfhandle(handle, flags | os.O_BINARY)
         setattr(sys, attr, os.fdopen(fd, mode, encoding="utf-8"))
+
+
+# Folder and relationship APIs use the same authenticated handler and
+# encrypted Vault on desktop and Android. Install on import so every
+# launcher and test fixture gets exactly one set of hooks.
+import folder_management
+folder_management.install(sys.modules[__name__])
 
 
 if __name__ == "__main__":
