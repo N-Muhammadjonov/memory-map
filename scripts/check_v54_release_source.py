@@ -1,0 +1,77 @@
+"""Fail closed if a V54 release checkout still contains older application code.
+
+The reference hashes are from the final V54 Relationships QA candidate.
+If a platform-specific port intentionally changes a file, review and update
+the reference only with the corresponding integration regression tests.
+"""
+from hashlib import sha256
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+REFERENCE = "94049696cffa7182c142f5b22de63ef73060617afd2b7aeb3c12f71b37311daf"
+WEB = {
+    "app.js": "d9091817b0693c0e5f1b4f96ba4f231baeab042c389305fe859a0559faf9d24d",
+    "folder.js": "9a1f30c16f6eb7593bc4b0d8d7f8f843f504cd349f33efe3082f09a21dae3972",
+    "graph.js": "4d6561c71972849fa0ee51ea06515439dc4b385ddb3e32498ae2a6aa204e8b2a",
+    "index.html": "09a428555fcb989c5474466f6d93f9bf5fe0aff090a0f8ce47a91bfd688d1094",
+    "styles.css": "cd5048a40f59ab0f5693f1f8e7c445a3d3f987e65babcf347836c3e8a9964b11",
+    "notion-editor.js": "8e70ab0ba831d2e922f38db69be7871ec33c33004089278a25ba541dfa070c1f",
+    "note-tools.js": "931ecb538f1a1d72c547ac26a5b5272480b540d8ce107a839df4f542909137fd",
+    "shape-recognition.js": "730ba01dcb5f47705e75312904f2734d28250f5e6b9b80e6f85cacdb82f0d0e0",
+}
+BACKEND = (
+    "app.py", "vault.py", "vault_links.py", "folder_management.py",
+    "ribbon_integration.py", "note_ribbon_compat.py", "word_numbering.py",
+    "document_edit.py", "note_export.py", "word_objects.py", "word_3d.py",
+    "word_diagrams.py", "pdf_content.py", "pdf_forms.py", "print_layout.py",
+)
+VERSION_FILES = {
+    "telemetry.py": (r'^VERSION = "v54"$',),
+    "android/app/build.gradle": (r"versionCode\s+54\b", r"versionName\s+['\"]54\.0['\"]"),
+    "xotira.spec": (r"filevers=\(54, 0, 0, 0\)", r"prodvers=\(54, 0, 0, 0\)", r'version="54\.0"', r'"CFBundleVersion": "54"'),
+}
+
+
+def check(root):
+    failures = []
+    for name, expected in WEB.items():
+        path = root / "web" / name
+        if not path.is_file():
+            failures.append(f"Missing web/{name}")
+        elif sha256(path.read_bytes()).hexdigest() != expected:
+            failures.append(f"Reference mismatch: web/{name}")
+    for name in BACKEND:
+        path = root / name
+        if not path.is_file():
+            failures.append(f"Missing editable backend source: {name}")
+        else:
+            try:
+                compile(path.read_bytes(), name, "exec")
+            except (SyntaxError, ValueError) as error:
+                failures.append(f"Invalid backend source: {name}: {error}")
+    for name, patterns in VERSION_FILES.items():
+        path = root / name
+        content = path.read_text(encoding="utf-8") if path.is_file() else ""
+        for pattern in patterns:
+            if not re.search(pattern, content, re.M):
+                failures.append(f"Incorrect V54 metadata: {name}: {pattern}")
+    # The QA installer used compatibility adapters over recovered runtime
+    # modules. A source build must explicitly integrate those adapters or
+    # equivalent source-level implementations and prove this with real API
+    # regressions, rather than merely copying the frontend.
+    integration = root / "tests" / "test_v54_api_integration.py"
+    if not integration.is_file():
+        failures.append("Missing real V54 API integration regression suite")
+    return failures
+
+
+if __name__ == "__main__":
+    failures = check(ROOT)
+    if failures:
+        print("V54 source readiness: BLOCKED", file=sys.stderr)
+        for failure in failures:
+            print(f"- {failure}", file=sys.stderr)
+        sys.exit(1)
+    print("V54 source inventory and metadata verified; native tests still required.")
