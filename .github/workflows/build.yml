@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
+    branches: [main, release/v54]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -17,19 +17,35 @@ permissions:
   contents: read
 
 jobs:
-  # Use the identical, immutable event revision in two fresh sets of runners.
-  # Only the final round uploads packages; a failed first round blocks the second.
+  # Do not build an older source checkout under the V54 label.
+  source-preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/check_v54_release_source.py
+
+  # Build the identical revision on fresh platform runners three times.
   round-one:
-    if: github.event_name == 'pull_request'
+    needs: [source-preflight]
     uses: ./.github/workflows/platform-verification.yml
     with:
-      android_only: false
+      android_only: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only }}
       upload_artifacts: false
     secrets: inherit
 
   round-two:
     needs: [round-one]
-    if: ${{ always() && (needs.round-one.result == 'success' || (github.event_name != 'pull_request' && needs.round-one.result == 'skipped')) }}
+    uses: ./.github/workflows/platform-verification.yml
+    with:
+      android_only: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only }}
+      upload_artifacts: false
+    secrets: inherit
+
+  round-three:
+    needs: [round-two]
     uses: ./.github/workflows/platform-verification.yml
     with:
       android_only: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only }}
@@ -37,12 +53,12 @@ jobs:
     secrets: inherit
 
   release:
-    needs: [round-two]
+    needs: [round-three]
     concurrency:
       group: memory-map-release-draft
       cancel-in-progress: false
-    # The PR-only first round is skipped on a push. Publish only after the release build succeeds.
-    if: ${{ always() && needs.round-two.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    # Publish only after three successful native platform rounds.
+    if: ${{ always() && needs.round-three.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,8 +106,8 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
           draft: true
-      - name: Publish the verified V52 release
-        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v52' && github.ref == 'refs/heads/main'
+      - name: Publish the verified V54 release
+        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v54' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
