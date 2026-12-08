@@ -1,5 +1,5 @@
-import {setupCalculator, openImageRotation} from "./folder.js";
-import {parseCalculationText,calculationSourceOffset} from "./folder.js";
+import {setupCalculator, openImageRotation} from "./folder.js?v=54-sidebar1";
+import {parseCalculationText,calculationSourceOffset} from "./folder.js?v=54-sidebar1";
 import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
@@ -10,16 +10,16 @@ import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
 import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js?v=53-editor3";
-import {folderPacket, folderTree, droppedFolders} from "./folder.js";
+import {folderPacket, folderTree, droppedFolders, sortSidebarNotes, canReorderSidebarNote} from "./folder.js?v=54-sidebar1";
 import {LocalSpelling} from "./spelling.js";
 import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw1";
 import {renderProperties} from "./properties.js";
-import {NotionEditor} from "./notion-editor.js?v=54-rename1";
+import {NotionEditor} from "./notion-editor.js?v=54-sidebar1";
 import {DatabaseView, noteFields, STATUS_LIST, PRIORITY_LIST} from "./database-view.js";
 import {CommandPalette} from "./command-palette.js";
 import {StudyMode, extractCardsFromMarkdown} from "./study-mode.js?v=53-inline1";
 import {NOTE_TEMPLATES, PROFESSION_PACKS, todayISO} from "./templates.js";
-import {TrashDrop} from "./trash-drop.js";
+import {TrashDrop} from "./trash-drop.js?v=54-sidebar1";
 import {renderHome} from "./home.js";
 import {startGuidedTour} from "./tour.js";
 import {orphanNotes, suggestNoteLinks} from "./graph-suggestions.js";
@@ -746,6 +746,90 @@ function updatePinButton() {
   $("pin-note").textContent = pinned ? "★" : "☆";
 }
 
+let sidebarDrag = null, sidebarReorderPending = false;
+function clearSidebarDrag() {
+  sidebarDrag = null;
+  document.querySelectorAll(".sidebar-note-row[data-drop],.sidebar-note-row.is-reordering").forEach(row=>{
+    delete row.dataset.drop; row.classList.remove("is-reordering");
+  });
+}
+function sidebarCanDrag() {
+  return state.unlocked && !state.trash && !sidebarReorderPending && !state.tag && !$("search").value.trim();
+}
+function sidebarTarget(event) {
+  if (!event || !sidebarDrag || !sidebarCanDrag()) return null;
+  const row = document.elementFromPoint(event.clientX,event.clientY)?.closest(".sidebar-note-row");
+  const source = state.data.nodes.find(n=>n.id===sidebarDrag);
+  const target = row && state.data.nodes.find(n=>n.id===row.dataset.noteId);
+  if (!canReorderSidebarNote(source,target)) return null;
+  const bounds = row.getBoundingClientRect();
+  return {row,target,before:event.clientY < bounds.top + bounds.height/2};
+}
+function markSidebarDrop(event) {
+  document.querySelectorAll(".sidebar-note-row[data-drop]").forEach(row=>delete row.dataset.drop);
+  const drop = sidebarTarget(event);
+  if (drop) drop.row.dataset.drop = drop.before ? "before" : "after";
+  return drop;
+}
+async function moveSidebarNote(id,target,before) {
+  if (!sidebarCanDrag() || !canReorderSidebarNote(state.data.nodes.find(n=>n.id===id),state.data.nodes.find(n=>n.id===target))) return;
+  sidebarReorderPending = true;
+  const session = state.session;
+  try {
+    const result = await request("/sidebar-order", {body:{id,target,before}});
+    if (session === state.session && state.unlocked && !state.trash) {
+      // Discard a graph snapshot started before the durable reorder.
+      ++state.refreshSequence;
+      state.data.noteOrder = result.order;
+      renderGraph();
+      await refresh();
+    }
+  } finally { sidebarReorderPending = false; }
+}
+function finishSidebarDrop(event) {
+  const drop = sidebarTarget(event), id = sidebarDrag;
+  clearSidebarDrag();
+  if (drop && id) void run(()=>moveSidebarNote(id,drop.target.id,drop.before));
+}
+function sidebarRow(note) {
+  const item = document.createElement("li");
+  const control = button("", ()=>void run(()=>openNote(note.id,false,"note")), {title:note.title});
+  const label = document.createElement("span"); label.textContent = note.title; control.append(label);
+  if (state.note?.id === note.id) control.setAttribute("aria-current","true");
+  if (state.trash) { item.append(control); return item; }
+  item.className = "sidebar-note-row"; item.dataset.noteId = note.id;
+  control.classList.add("sidebar-note-open");
+  const start = ()=>{ if (sidebarCanDrag()) { clearSidebarDrag(); sidebarDrag=note.id; item.classList.add("is-reordering"); } };
+  item.append(trashDrag.bind(control,{kind:"note",id:note.id},{start,over:markSidebarDrop,drop:finishSidebarDrop,clear:clearSidebarDrag}));
+  const pin = button(note.pinned ? "★" : "☆", ()=>void run(()=>togglePin(note.id,!note.pinned)), {title:note.pinned ? "Unpin note" : "Pin note",pressed:Boolean(note.pinned)});
+  pin.className = "sidebar-note-pin"; pin.setAttribute("aria-label",`${note.pinned?"Unpin":"Pin"} ${note.title}`); item.append(pin);
+  control.addEventListener("dragstart",event=>{ if (!event.defaultPrevented && trashDrag.entry?.id===note.id) start(); });
+  control.addEventListener("dragend",clearSidebarDrag);
+  item.addEventListener("dragover",event=>{
+    if (!sidebarDrag) return;
+    event.preventDefault(); const drop=markSidebarDrop(event);
+    if (event.dataTransfer) event.dataTransfer.dropEffect=drop?"move":"none";
+  });
+  item.addEventListener("dragleave",event=>{if(!(event.relatedTarget instanceof Node) || !item.contains(event.relatedTarget))delete item.dataset.drop;});
+  item.addEventListener("drop",event=>{
+    if (!sidebarDrag) return;
+    event.preventDefault(); event.stopPropagation(); finishSidebarDrop(event); trashDrag.clear();
+  });
+  control.addEventListener("keydown",event=>{
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !["ArrowUp","ArrowDown"].includes(event.key) || !sidebarCanDrag()) return;
+    event.preventDefault();
+    const siblings=[...item.parentElement.children].filter(row=>row.classList.contains("sidebar-note-row"));
+    const target=siblings[siblings.indexOf(item)+(event.key==="ArrowUp"?-1:1)];
+    if(target)void run(async()=>{
+      await moveSidebarNote(note.id,target.dataset.noteId,event.key==="ArrowUp");
+      if(state.unlocked&&!state.trash) [...document.querySelectorAll(".sidebar-note-row")].find(row=>row.dataset.noteId===note.id)?.querySelector(".sidebar-note-open")?.focus({preventScroll:true});
+    });
+  });
+  return item;
+}
+document.addEventListener("dragend",clearSidebarDrag);
+document.addEventListener("drop",clearSidebarDrag);
+document.addEventListener("keydown",event=>{if(event.key==="Escape")clearSidebarDrag();});
 function makeTrashDraggable(control, entry) {
   return state.trash ? control : trashDrag.bind(control, entry);
 }
@@ -820,18 +904,9 @@ function renderGraph() {
     (!state.tag || note.tags.includes(state.tag)) && (!searchOn || hitIds.has(note.id))
   ));
 
-  const pinnedList = visible.filter(n => n.pinned);
+  const pinnedList = sortSidebarNotes(visible.filter(n=>n.pinned),state.data.noteOrder,true);
   $("pinned-section").hidden = state.trash || !pinnedList.length;
-  $("pinned-notes").replaceChildren(...pinnedList.map(note => {
-    const li = document.createElement("li");
-    const btn = button("", () => void run(() => openNote(note.id, false, "note")), {title: note.title});
-    const span = document.createElement("span");
-    span.textContent = note.title;
-    btn.append(span);
-    if (state.note?.id === note.id) btn.setAttribute("aria-current", "true");
-    li.append(makeTrashDraggable(btn, {kind: "note", id: note.id}));
-    return li;
-  }));
+  $("pinned-notes").replaceChildren(...(state.trash ? [] : pinnedList.map(sidebarRow)));
 
   $("list-heading").textContent = state.trash ? t("trash") : t("list-heading");
   $("trash").setAttribute("aria-pressed", String(state.trash));
@@ -841,16 +916,8 @@ function renderGraph() {
   $("empty-trash").disabled = nodes.length + files.length === 0;
   $("show-files").disabled = state.trash;
   const visiblePath = state.note?.path ? `${state.note.source}/${state.note.path}` : "";
-  folderTree($("notes"), visible, note => {
-    const item = document.createElement("li");
-    const control = button("", () => void run(() => openNote(note.id, false, "note")), {title: note.path || note.title});
-    const label = document.createElement("span");
-    label.textContent = note.title;
-    control.append(label);
-    if (state.note?.id === note.id) control.setAttribute("aria-current", "true");
-    item.append(makeTrashDraggable(control, {kind: "note", id: note.id}));
-    return item;
-  }, visiblePath, state.folders, searchOn || Boolean(state.tag), state.trash ? null : (header, notes, key) => {
+  // Keep all notes in the folder tree's data for folder actions, but render pinned notes only in Favorites.
+  folderTree($("notes"), sortSidebarNotes(visible,state.data.noteOrder,false), sidebarRow, visiblePath, state.folders, searchOn || Boolean(state.tag), state.trash ? null : (header, notes, key) => {
     const title = header.querySelector(".folder-name").textContent;
     if (!notes.some(note => note.locked)) makeTrashDraggable(header, {kind: "folder", id: key, title, ids: notes.map(note => note.id)});
     const actions = document.createElement("button");
@@ -861,7 +928,7 @@ function renderGraph() {
     actions.addEventListener("pointerdown", event => event.stopPropagation());
     header.append(actions);
     header.addEventListener("contextmenu", event => {event.preventDefault(); openFolderManager(key);});
-  }, !state.trash && !searchOn && !state.tag ? state.data.folders || [] : []);
+  }, !state.trash && !searchOn && !state.tag ? state.data.folders || [] : [], note=>state.trash || !note.pinned);
   const trashFiles = state.trash ? files.filter(file => !searchOn || hitIds.has(file.id)) : [];
   if (trashFiles.length) $("notes").append(...trashFiles.map(file => fileRow(file, file.noteId, file.noteTitle)));
   if (!visible.length && !trashFiles.length && (state.trash || searchOn || state.tag || !state.data.folders?.length)) {

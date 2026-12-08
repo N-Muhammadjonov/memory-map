@@ -36,7 +36,18 @@ export function folderPacket(files) {
   };
 }
 
-export function folderTree(container, items, row, active, openFolders, expanded = false, bindFolder = null, extraFolders = []) {
+export function sidebarFolder(note) {
+  return note.path ? [note.source, ...note.path.split("/").slice(0, -1)].filter(Boolean).join("/") : "";
+}
+export function sortSidebarNotes(items, order, pinned) {
+  const ids = order?.[pinned ? "pinned" : "notes"];
+  const rank = new Map((Array.isArray(ids) ? ids : []).map((id, i) => [id, i]));
+  return items.slice().sort((a,b)=>(rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity));
+}
+export function canReorderSidebarNote(source, target) {
+  return Boolean(source && target && source.id !== target.id && Boolean(source.pinned) === Boolean(target.pinned) && (source.pinned || sidebarFolder(source) === sidebarFolder(target)));
+}
+export function folderTree(container, items, row, active, openFolders, expanded = false, bindFolder = null, extraFolders = [], showNote = () => true) {
   const tree = {folders: new Map(), entries: []};
   function branchAt(location) {
     let branch = tree;
@@ -83,7 +94,7 @@ export function folderTree(container, items, row, active, openFolders, expanded 
       item.append(disclosure);
       result.push(item);
     }
-    result.push(...branch.entries.map(row));
+    result.push(...branch.entries.filter(showNote).map(row));
     return result;
   }
 

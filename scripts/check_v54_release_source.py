@@ -12,17 +12,18 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = "94049696cffa7182c142f5b22de63ef73060617afd2b7aeb3c12f71b37311daf"
 WEB = {
-    "app.js": "d9091817b0693c0e5f1b4f96ba4f231baeab042c389305fe859a0559faf9d24d",
-    "folder.js": "9a1f30c16f6eb7593bc4b0d8d7f8f843f504cd349f33efe3082f09a21dae3972",
+    "trash-drop.js": "550237e001d241647210e324aa556d4e1046d6b74172f89eb80d6525f9f7294d",
+    "app.js": "a05db291d1fa05658f8421c2001bd91c23eed84c240c37e925982604586222d7",
+    "folder.js": "0d5619d35a1969841699ef37a066fd24ba1adfdfc22966a42a3385f2ccd71a4a",
     "graph.js": "4d6561c71972849fa0ee51ea06515439dc4b385ddb3e32498ae2a6aa204e8b2a",
-    "index.html": "09a428555fcb989c5474466f6d93f9bf5fe0aff090a0f8ce47a91bfd688d1094",
-    "styles.css": "cd5048a40f59ab0f5693f1f8e7c445a3d3f987e65babcf347836c3e8a9964b11",
-    "notion-editor.js": "8e70ab0ba831d2e922f38db69be7871ec33c33004089278a25ba541dfa070c1f",
+    "index.html": "265570ce03ba7146525cbbaf3f89cf7275521baba1bd349205de1ef41eefc053",
+    "styles.css": "733fde32841334299e54f5db97ddae4753875ce94929355093d55c7dadbb6411",
+    "notion-editor.js": "ed3f140d4e2f4c724118201b1ce563b4d909ebcde1b4effc272c9319ad19b257",
     "note-tools.js": "931ecb538f1a1d72c547ac26a5b5272480b540d8ce107a839df4f542909137fd",
     "shape-recognition.js": "730ba01dcb5f47705e75312904f2734d28250f5e6b9b80e6f85cacdb82f0d0e0",
 }
 BACKEND = (
-    "app.py", "vault.py", "vault_links.py", "folder_management.py",
+    "app.py", "vault.py", "vault_links.py", "folder_management.py", "sidebar_order.py",
     "ribbon_integration.py", "note_ribbon_compat.py", "word_numbering.py",
     "document_edit.py", "note_export.py", "word_objects.py", "word_3d.py",
     "word_diagrams.py", "pdf_content.py", "pdf_forms.py", "print_layout.py",
@@ -64,6 +65,9 @@ def check(root):
     integration = root / "tests" / "test_v54_api_integration.py"
     if not integration.is_file():
         failures.append("Missing real V54 API integration regression suite")
+    for name in ("tests/test_v54_sidebar_order.py", "tests/browser/sidebar_v54.py"):
+        if not (root / name).is_file():
+            failures.append(f"Missing sidebar regression: {name}")
     return failures
 
 

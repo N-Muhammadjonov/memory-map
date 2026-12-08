@@ -359,7 +359,7 @@ const NOTE_LIST_TYPES = new Set(["1", "a", "A", "i", "I"]);
 const NOTE_LIST_STYLE = /^<!--mm-list:([1aAiI]|outline)-->\s*/;
 const NOTE_BULLET_STYLE = /^<!--mm-bullet:(disc|circle|square)-->\s*/;
 const NOTE_BULLET_TYPES = new Set(["disc","circle","square"]);
-const TASK_LINE = /^\s*[-+*]\s+\[[ xX]\]\s+/;
+const TASK_LINE = /^\s*[-+*]\s+\[[ xX]\](?:[ \t]+|$)/;
 const listIndent = line => line.match(/^\s*/)[0].replace(/\t/g, "    ").length;
 
 /** Parse consecutive list lines; deeper indentation nests under the previous item. Returns [html, nextIndex]. */
@@ -588,12 +588,12 @@ export function markdownToDocHtml(markdown) {
     }
 
     // Task list
-    if (/^\s*[-+*]\s+\[([ xX])\]\s+/.test(line)) {
+    if (TASK_LINE.test(line)) {
       const items = [];
-      while (i < lines.length && /^\s*[-+*]\s+\[([ xX])\]\s+/.test(lines[i])) {
-        const m = lines[i].match(/^\s*[-+*]\s+\[([ xX])\]\s+(.*)$/);
+      while (i < lines.length && TASK_LINE.test(lines[i])) {
+        const m = lines[i].match(/^\s*[-+*]\s+\[([ xX])\](?:[ \t]+(.*))?$/);
         const checked = m[1] !== " ";
-        items.push(`<li class="n-todo${checked ? " is-done" : ""}"><input type="checkbox"${checked ? " checked" : ""} contenteditable="false"><span>${inlineMdToHtml(m[2]) || "<br>"}</span></li>`);
+        items.push(`<li class="n-todo${checked ? " is-done" : ""}"><input type="checkbox"${checked ? " checked" : ""} contenteditable="false"><span>${inlineMdToHtml(m[2] || "") || "<br>"}</span></li>`);
         i++;
       }
       push(`<ul class="n-todo-list">${items.join("")}</ul>`);
@@ -2126,7 +2126,7 @@ export class NotionEditor {
     }
     const converted=(fragments,layout,checked=false)=>{
       if(isList){const list=document.createElement(kind==="ol"?"ol":"ul");if(kind==="todo")list.className="n-todo-list";
-        for(const fragment of fragments){const li=document.createElement("li");if(kind==="todo"){li.className="n-todo"+(checked?" is-done":"");const cb=document.createElement("input");cb.type="checkbox";cb.contentEditable="false";cb.checked=checked;const span=document.createElement("span");span.append(fragment);li.append(cb,span);}else li.append(fragment);if(!li.textContent)li.append(document.createElement("br"));list.append(li);}
+        for(const fragment of fragments){const li=document.createElement("li");if(kind==="todo"){li.className="n-todo"+(checked?" is-done":"");const cb=document.createElement("input");cb.type="checkbox";cb.contentEditable="false";cb.checked=checked;const span=document.createElement("span");span.append(fragment);if(!span.textContent && !span.childNodes.length)span.append(document.createElement("br"));li.append(cb,span);}else li.append(fragment);if(!li.textContent && kind!=="todo")li.append(document.createElement("br"));list.append(li);}
         if(layout)applyNoteLayout(list,readNoteLayout(layout));return list;
       }
       const element=document.createElement(kind==="callout"?"blockquote":kind==="toggle"?"details":kind);
@@ -2574,9 +2574,16 @@ export class NotionEditor {
 
   setEmptyCaret(block) {
     if (this.emptyCaret === block) return;
-    this.emptyCaret?.removeAttribute("data-empty-caret");
+    if (this.emptyCaret) {
+      this.emptyCaret.removeAttribute("data-empty-caret");
+      this.emptyCaret.removeAttribute("data-empty-caret-align");
+    }
     this.emptyCaret = block;
-    block?.setAttribute("data-empty-caret", "");
+    if (block) {
+      const alignment = getComputedStyle(block).textAlign;
+      block.setAttribute("data-empty-caret", "");
+      block.setAttribute("data-empty-caret-align", alignment === "center" ? "center" : /^(right|end)$/.test(alignment) ? "end" : "start");
+    }
   }
 
   syncEmptyCaret() {
@@ -2585,11 +2592,20 @@ export class NotionEditor {
       return;
     }
     const selection = window.getSelection();
-    const block = selection?.isCollapsed ? closestBlock(selection.anchorNode, this.doc) : null;
-    const anchor = selection?.anchorNode;
+    if (!selection?.isCollapsed) { this.setEmptyCaret(null); return; }
+    const block = closestBlock(selection.anchorNode, this.doc);
+    const anchor = selection.anchorNode;
     const li = (anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor)?.closest("li");
-    const target = li && this.doc.contains(li) && !li.classList.contains("n-todo") ? li : block;
-    this.setEmptyCaret(target && ["P","LI"].includes(target.tagName) && !target.textContent.replaceAll(CARET_PLACEHOLDER, "") ? target : null);
+    const element = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+    if (!element || !this.doc.contains(element) || element.closest("[contenteditable='false'],input,textarea,select,button")) {
+      this.setEmptyCaret(null); return;
+    }
+    // A checklist's flex row is not its editable text surface. Mark the span, not the checkbox or list.
+    const task = li?.classList.contains("n-todo") ? li.querySelector(":scope > span") : null;
+    const target = task || element.closest("p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,summary,.n-toggle-inner,.n-code code") || (block?.matches("p,li,h1,h2,h3,h4,h5,h6,blockquote") ? block : null);
+    const empty = target && this.doc.contains(target) && !target.textContent.replaceAll(CARET_PLACEHOLDER, "") && !target.querySelector("img,svg,video,canvas,[contenteditable='false']");
+    if (empty && task && !task.contains(anchor)) this.placeCaretAtStart(task);
+    this.setEmptyCaret(empty ? target : null);
   }
 
   replaceSymbolShortcut(event, selection) {
@@ -2681,6 +2697,7 @@ export class NotionEditor {
   }
 
   placeCaretAtStart(el) {
+    if (el?.matches("li.n-todo")) el = el.querySelector(":scope > span") || el;
     const r = document.createRange();
     r.selectNodeContents(el);
     r.collapse(true);
@@ -2690,6 +2707,7 @@ export class NotionEditor {
   }
 
   placeCaretAtEnd(el) {
+    if (el?.matches("li.n-todo")) el = el.querySelector(":scope > span") || el;
     const r = document.createRange();
     r.selectNodeContents(el);
     r.collapse(false);
@@ -2790,7 +2808,7 @@ export class NotionEditor {
         }else{
           const r=sel.getRangeAt(0).cloneRange();r.setEnd(body,body.childNodes.length);const tail=r.extractContents();const next=document.createElement("li");next.className="n-todo";const cb=document.createElement("input");cb.type="checkbox";cb.contentEditable="false";const span=document.createElement("span");span.append(tail);if(!span.textContent)span.append(document.createElement("br"));next.append(cb,span);item.after(next);this.placeCaretAtStart(span);
         }
-        this.emit();this.syncRibbonState?.();return;
+        this.syncEmptyCaret();this.emit();this.syncRibbonState?.();return;
       }
     }
 

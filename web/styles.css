@@ -2713,3 +2713,24 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 #relation-list li { gap: .5rem; padding: 3px 0; }
 #relation-list li button:first-child { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; color: var(--text); }
 #relation-list li button + button { width: auto; flex: 0 0 auto; color: var(--muted); }
+
+/* Empty editor surfaces: the checklist text remains a real, full-width caret target. */
+.notion-doc li.n-todo > span { flex:1 1 auto; min-width:0; min-height:1.45em; display:block; }
+.notion-doc:focus [data-empty-caret] { position:relative; caret-color:transparent; }
+.notion-doc:focus [data-empty-caret]::after { content:""; position:absolute; inset-inline-start:var(--empty-caret-inset,0px); inset-block-start:var(--empty-caret-top,.16em); width:2px; height:1.15em; background:var(--text); pointer-events:none; animation:empty-caret-blink 1s steps(1,end) infinite; }
+.notion-doc li:not(.n-todo)[data-empty-caret] { --empty-caret-inset:.2em; }
+.notion-doc blockquote[data-empty-caret] { --empty-caret-inset:14px; --empty-caret-top:.35em; }
+.notion-doc :is(td,th)[data-empty-caret] { --empty-caret-inset:8px; --empty-caret-top:.4em; }
+.notion-doc:focus [data-empty-caret-align="center"]::after { inset-inline-start:50%; transform:translateX(-50%); }
+.notion-doc:focus [data-empty-caret-align="end"]::after { inset-inline-start:auto; inset-inline-end:var(--empty-caret-inset,0px); }
+@media (prefers-reduced-motion:reduce) { .notion-doc:focus [data-empty-caret]::after { animation:none; } }
+/* The two sidebar note sections are separate reorder domains. */
+.notes .sidebar-note-row { display:flex; align-items:center; position:relative; gap:2px; min-width:0; }
+.notes .sidebar-note-open { flex:1 1 auto; min-width:0; }
+.notes .sidebar-note-open > span:first-child { flex:1; }
+.notes .sidebar-note-pin { flex:0 0 30px; width:30px; min-height:28px; justify-content:center; padding:0; font-size:1rem; color:var(--muted); }
+.notes .sidebar-note-pin[aria-pressed="true"] { color:var(--accent); }
+.notes .sidebar-note-row[data-drop="before"] { box-shadow:0 -2px 0 var(--accent); }
+.notes .sidebar-note-row[data-drop="after"] { box-shadow:0 2px 0 var(--accent); }
+.notes .sidebar-note-row.is-reordering { opacity:.6; }
+@media (any-pointer:coarse) { .notes .sidebar-note-pin { min-height:36px; flex-basis:36px; width:36px; } }

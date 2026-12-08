@@ -38,6 +38,7 @@ import build_config
 import hosting
 import markdown_mirror
 import settings
+import sidebar_order
 import ui_prefs
 from telemetry import VERSION, Telemetry, check_for_updates
 from update_manager import UpdateManager
@@ -885,8 +886,15 @@ class Handler(BaseHTTPRequestHandler):
             }])
             self.write_json(vault.get_note(ids[0]), 201)
             return
+        if route == "/api/sidebar-order":
+            self.write_json({"order": sidebar_order.reorder(vault, body) if post else sidebar_order.get_order(vault)})
+            return
         if route == "/api/graph" and not post:
-            self.write_json(vault.graph(query.get("q", [""])[0][:200], query.get("trash") == ["1"]))
+            trash = query.get("trash") == ["1"]
+            data = vault.graph(query.get("q", [""])[0][:200], trash)
+            if not trash:
+                data["noteOrder"] = sidebar_order.get_order(vault)
+            self.write_json(data)
             return
         if route == "/api/mind-maps" and post:
             self.write_json(vault.create_mind_map(body), 201)

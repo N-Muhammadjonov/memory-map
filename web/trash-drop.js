@@ -76,7 +76,7 @@ export class TrashDrop {
     }
   }
 
-  bind(control, entry) {
+  bind(control, entry, touchOrder = null) {
     control.draggable = true;
     control.classList.add("trash-draggable");
     let touch;
@@ -109,10 +109,13 @@ export class TrashDrop {
       if (touch?.id !== event.pointerId) return;
       if (!touch.active && Math.hypot(event.clientX - touch.x, event.clientY - touch.y) >= 5) {
         touch.active = this.take(entry);
+        if (touch.active) touchOrder?.start();
       }
       if (touch.active && this.entry === entry) {
         event.preventDefault();
-        this.highlight(targetAt(event));
+        const target = targetAt(event);
+        this.highlight(target);
+        touchOrder?.over(target ? null : event);
         if (!this.preview) this.showPreview(control, event);
         else Object.assign(this.preview.style, {left: `${Math.max(0, Math.min(event.clientX + 8, innerWidth - 300))}px`, top: `${Math.max(0, event.clientY - 44)}px`});
       }
@@ -124,7 +127,11 @@ export class TrashDrop {
       if (!active) return;
       suppressClickUntil = Date.now() + 400;
       if (event.type === "pointerup" && this.entry === entry && targetAt(event)) this.drop();
-      else this.clear();
+      else {
+        if (event.type === "pointerup" && this.entry === entry) touchOrder?.drop(event);
+        this.clear();
+      }
+      touchOrder?.clear();
     };
     for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) grip.addEventListener(event, finish);
     control.addEventListener("click", event => {
