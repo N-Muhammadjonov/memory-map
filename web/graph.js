@@ -381,7 +381,7 @@ export class NoteGraph {
     this.living = false;
     this.flow = !this.reducedMotion;
     this.orbitMomentum = [0, 0];
-    this.manualPlacement = false;
+    this.manualPlacement = true;
     this.mode = "3d";
     this.source = {nodes: [], edges: [], selection: null, groups: [], positions: {}};
     this.visibleCount = 0;
@@ -608,6 +608,9 @@ export class NoteGraph {
 
   relayout() {
     const resample = Boolean(this.focusedNode || this.pathNodes);
+    this.stopRotation();
+    this.flyAnim = null;
+    this.centeredFocus = false;
     this.cancelMove();
     this.pointers.clear();
     this.gesture = null;

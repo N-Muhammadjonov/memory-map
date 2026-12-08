@@ -61,11 +61,11 @@ class V54APIIntegration(unittest.TestCase):
                 preview = folder("delete-preview", folder="Study/IELTS")
                 self.assertEqual(preview["noteCount"], 1)
                 c = folder("note", folder="Study/IELTS", note={"title": "Additional note"})["ids"][0]
-                self.assert_status(409, lambda: folder("delete", folder="Study/IELTS", token=preview["token"]))
+                self.assert_status(409, lambda: folder("delete", folder="Study/IELTS", token=preview["token"], deleteContents=True))
                 self.assertFalse(app.call(p(a))["trashed"])
                 self.assertFalse(app.call(p(c))["trashed"])
                 preview = folder("delete-preview", folder="Study/IELTS")
-                result = folder("delete", folder="Study/IELTS", token=preview["token"])
+                result = folder("delete", folder="Study/IELTS", token=preview["token"], deleteContents=True)
                 self.assertEqual(set(result["ids"]), {a, c})
                 self.assertNotIn("Study/IELTS", app.call("/api/folders")["folders"])
                 trashed = {n["id"] for n in app.call("/api/graph?trash=1")["nodes"]}
@@ -83,6 +83,62 @@ class V54APIIntegration(unittest.TestCase):
                 self.assertEqual(app.call(p(a))["title"], "Education and IELTS")
                 self.assertIn("[[xotira:" + a + "|Education and IELTS]]", app.call(p(b))["body"])
                 self.assertTrue(app.call(p(c))["trashed"])
+
+    def test_delete_container_keep_contents_and_reset_positions(self):
+        with TemporaryDirectory(prefix="memorymap-v54-keep-") as tmp:
+            path = Path(tmp) / "v54.xotira"
+            with LocalApp(path) as app:
+                app.call("/api/create", {"password": PASSWORD})
+                app.import_folder("Study", {
+                    "Container/First.md": b"Private body\n[[Sub/Child]]\n[photo](photo.png)",
+                    "Container/Sub/Child.md": b"[[../First]]",
+                    "Container/photo.png": b"sample image bytes",
+                    "Outside.md": b"[[Container/First]]",
+                })
+                graph = app.call("/api/graph")
+                by_path = {n["path"]: n for n in graph["nodes"]}
+                first = by_path["Container/First.md"]["id"]
+                child = by_path["Container/Sub/Child.md"]["id"]
+                outside = by_path["Outside.md"]["id"]
+                file = next(f for f in graph["files"] if f["path"] == "Container/photo.png")
+                def folder(action, **values):
+                    return app.call("/api/folders", {"action": action, **values})
+                def note(ident):
+                    return app.call("/api/notes/" + ident)
+                preview = folder("delete-preview", folder="Study/Container")
+                self.assertEqual(preview["noteCount"], 2)
+                self.assertEqual(preview["fileCount"], 1)
+                self.assert_status(400, lambda: folder("delete", folder="Study/Container",
+                                                       token=preview["token"], deleteContents="true"))
+                result = folder("delete", folder="Study/Container", token=preview["token"],
+                                deleteContents=False)
+                self.assertFalse(result["deleteContents"])
+                self.assertEqual(result["ids"], [])
+                self.assertEqual(result["fileIds"], [])
+                self.assertEqual(note(first)["path"], "First.md")
+                self.assertEqual(note(child)["path"], "Sub/Child.md")
+                self.assertIn("Private body", note(first)["body"])
+                self.assertFalse(note(first)["trashed"])
+                self.assertIn(first, note(outside)["links"].values())
+                self.assertIn(child, note(first)["links"].values())
+                self.assertIn(first, note(child)["links"].values())
+                graph = app.call("/api/graph")
+                self.assertEqual(next(f for f in graph["files"] if f["id"] == file["id"])["path"],
+                                 "photo.png")
+                self.assertNotIn("Study/Container", graph["folders"])
+                self.assertIn("Study/Sub", graph["folders"])
+                app.call("/api/graph/position", {"id": first, "position": [1, 2, 3]})
+                self.assertEqual(app.call("/api/graph")["positions"][first], [1, 2, 3])
+                self.assert_status(400, lambda: app.call("/api/graph/positions/reset"))
+                self.assert_status(401, lambda: app.call("/api/graph/positions/reset", {}, auth=False))
+                self.assertEqual(app.call("/api/graph/positions/reset", {}), {"ok": True})
+                self.assertEqual(app.call("/api/graph")["positions"], {})
+                app.call("/api/graph/position", {"id": first, "position": [3, 2, 1]})
+                self.assertEqual(app.call("/api/graph")["positions"][first], [3, 2, 1])
+            with LocalApp(path) as app:
+                app.call("/api/unlock", {"password": PASSWORD})
+                self.assertEqual(app.call("/api/notes/" + first)["path"], "First.md")
+                self.assertEqual(app.call("/api/graph")["positions"][first], [3, 2, 1])
 
     def test_new_web_modules_are_served(self):
         with TemporaryDirectory(prefix="memorymap-v54-web-") as tmp:

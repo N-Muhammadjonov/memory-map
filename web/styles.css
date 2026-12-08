@@ -2647,6 +2647,10 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 .folder-dialog-actions{display:grid;gap:8px;margin:12px 0}
 .folder-dialog-actions button{text-align:left;padding:10px}
 #folder-dialog{width:min(420px,calc(100vw - 24px));box-sizing:border-box}
+#folder-dialog .folder-delete-choice{display:flex;align-items:flex-start;gap:10px;line-height:1.45;margin:12px 0;padding:10px;border:1px solid var(--border);border-radius:8px;color:var(--text);cursor:pointer;}
+#folder-dialog .folder-delete-choice[hidden]{display:none;}
+#folder-dialog .folder-delete-choice input{width:18px;height:18px;flex:none;margin:2px 0 0;accent-color:var(--accent);cursor:pointer;}
+#folder-dialog .folder-delete-choice:has(input:checked){border-color:var(--accent);background:var(--accent-soft);}
 #folder-location,.vault-location #vault-location{overflow-wrap:anywhere;user-select:text}
 
 /* V54 usability revision: note-local controls and responsive, separated tools. */

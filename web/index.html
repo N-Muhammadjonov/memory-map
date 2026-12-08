@@ -7,9 +7,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/assets/memory-map.svg" type="image/svg+xml">
   <title>Memory Map</title>
-  <link rel="stylesheet" href="/styles.css?v=54-sidebar1">
+  <link rel="stylesheet" href="/styles.css?v=54-folder-graph1">
   <script src="/prefs-boot.js?v=50"></script>
-  <script type="module" src="/app.js?v=54-motion1"></script>
+  <script type="module" src="/app.js?v=54-folder-graph1"></script>
 </head>
 <body>
   <main class="gate" id="gate">
@@ -228,7 +228,7 @@
               </div>
             </div>
 
-            <p id="graph-help" class="graph-help">Drag to orbit · Scroll to zoom</p>
+            <p id="graph-help" class="graph-help">Drag a node to move · Background to orbit · Scroll to zoom</p>
             <div class="map-pill is-collapsed" id="graph-controls" aria-label="Graph controls">
               <div class="graph-dock">
                 <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
@@ -245,8 +245,7 @@
                 <button type="button" id="living-toggle" aria-pressed="false" title="Automatically rotate the 3D map">Auto-rotate</button>
                 <button type="button" id="graph-flow" aria-pressed="false" title="Show points of light moving along links">Link flow</button>
                 <button type="button" id="path-btn" title="Find a path between notes">Path</button>
-                <button type="button" id="manual-graph" aria-pressed="false" title="Drag nodes to place them manually">Manual</button>
-                <button type="button" id="relayout" title="Reset positions and camera">Auto arrange</button>
+                <button type="button" id="relayout" title="Reset saved node positions and camera. You can still drag nodes afterward.">Auto arrange</button>
                 <button type="button" id="snapshot-btn" title="Save PNG">PNG</button>
               </div>
             </div>
@@ -961,7 +960,8 @@
         <p id="folder-location" class="plan-meta"></p>
         <div id="folder-actions" class="folder-dialog-actions"><button type="button" id="folder-new-note">New note in this folder</button><button type="button" id="folder-new-child">New subfolder</button><button type="button" id="folder-rename">Rename folder</button><button type="button" id="folder-delete" class="danger">Delete folder</button></div>
         <div id="folder-name-fields" hidden><label for="folder-name">Folder name</label><input id="folder-name" maxlength="120" spellcheck="false" autocomplete="off"></div>
-        <p id="folder-delete-summary" class="plan-meta" role="status" hidden></p>
+        <label id="folder-delete-choice" class="folder-delete-choice" hidden><input id="folder-delete-contents" type="checkbox" aria-describedby="folder-delete-summary"><span>Also move contained notes and files to Trash</span></label>
+        <p id="folder-delete-summary" class="plan-meta" role="status" aria-live="polite" hidden></p>
         <p id="folder-error" class="error" role="alert" hidden></p>
         <div class="dialog-actions"><button type="button" id="folder-cancel" class="ghost-btn">Close</button><button type="submit" id="folder-submit" class="primary" hidden>Save</button></div>
       </form>

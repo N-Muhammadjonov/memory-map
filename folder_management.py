@@ -162,8 +162,32 @@ def rename_folder(v,body):
     if not isinstance(old,str) or old not in names:fail('Folder not found.',404)
     new='/'.join(filter(None,(directory(old),new_component(body.get('name')))))
     if new==old:return {'folder':old,'folders':sorted(folders(v)),'updated':[]}
-    rec=records(v);other={p for p in names if not under(p,old)};check_destination(v,new,other,rec)
-    def mapped(path):return new+path[len(old):] if path and under(path,old) else path
+    return relocate_folder(v,old,new)
+
+
+def relocate_folder(v,old,new,*,unwrap=False):
+    """Atomically move paths and their resolved references, preserving note/file IDs."""
+    names=folders(v,include_trash=True);rec=records(v)
+    other={p for p in names if not under(p,old)}
+    if not unwrap:check_destination(v,new,other,rec)
+    def mapped(path):
+        if not path or not under(path,old):return path
+        if not unwrap:return new+path[len(old):]
+        if path==old:return new
+        return '/'.join(filter(None,(new,path[len(old)+1:])))
+    def split_path(path):
+        src,sep,rel=path.partition('/')
+        return (src,rel) if sep else ('',src)
+    # Moving subfolders must not silently merge with an existing sibling.
+    if unwrap:
+        destinations={norm(p) for p in other}
+        for path in sorted(names):
+            if path==old or not under(path,old):continue
+            dest=mapped(path);key=norm(dest)
+            if key in destinations:fail('A folder with this name already exists in the destination. Rename it first.',409)
+            destinations.add(key)
+        if not new and any(norm(mapped(path)) in {'assets','_meta','xotira','content'} for path in names if path!=old and under(path,old)):
+            fail('A resulting root folder name is reserved for exports.',409)
     original_notes=dict(v.notes); proposed=dict(original_notes); file_edits=[]
     locked=v.locked_note_ids()
     for ident,n in original_notes.items():
@@ -171,20 +195,34 @@ def rename_folder(v,body):
         previous=full_note(n);dest=mapped(previous)
         if dest==previous:continue
         if ident in locked:fail('Unlock all notes in this folder before renaming it.',409)
-        src,rel=dest.split('/',1);proposed[ident]=replace(n,source=src,path=rel)
+        src,rel=split_path(dest);proposed[ident]=replace(n,source=src,path=rel)
     changed_files={}
     for ident,owner,ctx,d in rec:
         previous=full_file(d);dest=mapped(previous)
         if dest==previous:continue
         if owner in locked:fail('Unlock all files in this folder before renaming it.',409)
-        src,rel=dest.split('/',1);updated={**d,'source':src,'path':rel};file_edits.append((ident,ctx,updated));changed_files[ident]=updated
+        src,rel=split_path(dest);updated={**d,'source':src,'path':rel};file_edits.append((ident,owner,ctx,updated));changed_files[ident]=updated
     # Prevent clashes with unrelated names or reserved export targets, including
     # case-insensitive collisions on default macOS/Windows filesystems.
     path_groups={}
     for ident,path in all_paths(v,rec):
         dest=mapped(path);key=norm(dest);path_groups.setdefault(key,[]).append((path,dest))
         if dest!=path and len(dest.encode('utf-8'))>1024:fail('A resulting file path is too long.')
-    if any(len(group)>1 and any(a!=b for a,b in group) for group in path_groups.values()):fail('Renaming would overwrite a file or note.',409)
+    if any(len(group)>1 and any(a!=b for a,b in group) for group in path_groups.values()):fail('Moving folder contents would overwrite a file or note. Rename the conflicting item first.',409)
+    if unwrap:
+        mapped_folders={norm(mapped(p)) for p in names if p!=old and mapped(p)}
+        if new:mapped_folders.add(norm(new))
+        for key,group in path_groups.items():
+            if key in mapped_folders and any(a!=b for a,b in group):fail('A folder and file would share a destination name.',409)
+        # Native root notes have no stored path but still reserve an export name.
+        if not new:
+            root_names={norm(filename(n.title)) for n in original_notes.values() if not n.storage_only and not n.path}
+            if any(key in root_names and any(a!=b for a,b in group) for key,group in path_groups.items()):
+                fail('A root note already uses a destination name. Rename it first.',409)
+            if any(norm(mapped(p)) in root_names for p in names if p!=old and under(p,old)):
+                fail('A root note already uses a destination folder name.',409)
+        moved_folder_names={norm(mapped(p)) for p in names if p!=old and under(p,old)}
+        if moved_folder_names.intersection(path_groups):fail('A file already uses a destination folder name.',409)
     active=[n for n in original_notes.values() if not n.storage_only and not n.trashed]
     old_files=v.list_attachments(False)
     new_files=[{**f,**changed_files.get(f['id'],{})} for f in old_files]
@@ -209,15 +247,19 @@ def rename_folder(v,body):
         if next_note==n and new_body==n.body:continue
         if ident in locked:fail('A locked note links to this folder. Unlock it before renaming.',409)
         updates.append(replace(next_note,body=new_body,revision=n.revision+1,updated=now))
-    values={mapped(p) for p in explicit(v)}|{new}
+    values={mapped(p) for p in explicit(v) if not unwrap or p!=old}
+    if new:values.update(ancestors(new))
+    if unwrap:values.update(mapped(p) for p in names if p!=old and under(p,old))
+    values.discard('')
     cipher=v.require_unlocked()
     with v.connection() as db,db:
         for n in updates:v._store(db,cipher,n)
-        for ident,ctx,d in file_edits:
+        for ident,owner,ctx,d in file_edits:
             raw=b'\x00'+json.dumps(d,ensure_ascii=False).encode('utf-8')
-            db.execute('UPDATE attachments SET name=? WHERE id=?',(vault.seal(cipher,raw,ctx),ident))
+            cursor=db.execute('UPDATE attachments SET name=? WHERE id=? AND note_id=?',(vault.seal(cipher,raw,ctx),ident,owner))
+            if cursor.rowcount!=1:fail('A file changed. No content was moved.',409)
         settings.save(v,KEY,sorted(values),transaction=db)
-    v.notes.update((n.id,n) for n in updates);v.changes+=len(updates)+len(file_edits)
+    v.notes.update((n.id,n) for n in updates);v.changes+=max(1,len(updates)+len(file_edits))
     return {'folder':new,'folders':sorted(folders(v)),'updated':[n.id for n in updates],'files':len(file_edits)}
 
 def deletion_plan(v, body):
@@ -226,26 +268,34 @@ def deletion_plan(v, body):
     if not isinstance(target,str) or not target or target not in folders(v):
         fail('Folder not found.',404)
     values=explicit(v)
-    notes=sorted((n for n in v.notes.values() if not n.storage_only and not n.trashed and n.path and under(full_note(n),target)),key=lambda n:n.id)
-    files=sorted((row for row in records(v) if not row[3].get('trashed') and not v.notes[row[1]].trashed and under(full_file(row[3]),target)),key=lambda row:row[0])
+    all_notes=sorted((n for n in v.notes.values() if not n.storage_only and n.path and under(full_note(n),target)),key=lambda n:n.id)
+    all_files=sorted((row for row in records(v) if under(full_file(row[3]),target)),key=lambda row:row[0])
+    notes=[n for n in all_notes if not n.trashed]
+    files=[row for row in all_files if not row[3].get('trashed') and not v.notes[row[1]].trashed]
     locked=v.locked_note_ids()
     if any(n.id in locked for n in notes) or any(owner in locked for _,owner,_,_ in files):
         fail('Unlock all notes and files in this folder before deleting it.',409)
     children=sorted(x for x in folders(v) if under(x,target))
     removed=sorted(x for x in values if under(x,target))
     # The confirmation covers exact identities, revisions, paths and file metadata.
-    snapshot=[target,children,removed,[(n.id,n.revision,full_note(n)) for n in notes],[(ident,owner,d) for ident,owner,_,d in files]]
+    snapshot=[target,children,removed,[(n.id,n.revision,n.trashed,full_note(n)) for n in all_notes],[(ident,owner,d) for ident,owner,_,d in all_files]]
     token=hashlib.sha256(json.dumps(snapshot,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
     summary={'folder':target,'noteCount':len(notes),'fileCount':len(files),'folderCount':len(children),'token':token}
     return summary,notes,files,values
 
 
 def delete_folder(v,body):
-    """Soft-delete content and remove virtual folders as one encrypted transaction."""
+    """Remove only the container by default; trash descendants only on explicit opt-in."""
+    delete_contents=body.get('deleteContents',False)
+    if type(delete_contents) is not bool:fail('Choose whether to delete the folder contents.')
     summary,notes,files,values=deletion_plan(v,body)
     if body.get('token')!=summary['token']:
         fail('The folder changed. Review it again before deleting.',409)
-    target=summary['folder']; now=datetime.now().isoformat(timespec='milliseconds')
+    target=summary['folder']
+    if not delete_contents:
+        result=relocate_folder(v,target,directory(target),unwrap=True)
+        return {**result,'folder':target,'deleteContents':False,'ids':[],'fileIds':[]}
+    now=datetime.now().isoformat(timespec='milliseconds')
     prepared=[replace(n,trashed=True,revision=n.revision+1,updated=now) for n in notes]
     retained={x for x in values if not under(x,target)}
     # Preserve existing ancestors even if they were previously implicit.
@@ -261,7 +311,7 @@ def delete_folder(v,body):
         settings.save(v,KEY,sorted(retained),transaction=db)
     v.notes.update((n.id,n) for n in prepared);v.changes+=max(1,len(prepared)+len(files))
     if ids:v._announce_unpublished(ids)
-    return {'folder':target,'folders':sorted(folders(v),key=norm),'ids':ids,'fileIds':file_ids}
+    return {'folder':target,'folders':sorted(folders(v),key=norm),'ids':ids,'fileIds':file_ids,'deleteContents':True}
 
 # Export keeps the original robust file writers (including mirror staging,
 # manifest ownership checks, conflict detection and protected-note exclusions).
@@ -553,6 +603,14 @@ def install(app):
             if not self.server.session_status().get('authenticated'):fail('Sign in with Google to continue.',401)
             if self.command!='POST' or not isinstance(body,dict):fail('Invalid relationship synchronization request.')
             return self.write_json(sync_relationship_note(self.server.vault,relation_route[1],body.get('revision')))
+        if route=='/api/graph/positions/reset':
+            self.check_request(api=True)
+            if not self.server.session_status().get('authenticated'):fail('Sign in with Google to continue.',401)
+            if self.command!='POST' or not isinstance(body,dict):fail('Invalid graph reset request.')
+            v=self.server.vault;cipher=v.require_unlocked()
+            with v.connection() as db,db:v._write_graph_positions(db,cipher,{})
+            v.changes+=1
+            return self.write_json({'ok':True})
         if route!='/api/folders':return old_api(self,route,query,body)
         self.check_request(api=True)
         if not self.server.session_status().get('authenticated'):fail('Sign in with Google to continue.',401)

@@ -4,7 +4,7 @@ import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
 import {localDateTime, reminderCalendarFile, utcReminder, dateKey, monthDays, calendarEntries, buildRoadmaps} from "./work-planning.js";
-import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-motion1";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-folder-graph1";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
@@ -63,7 +63,7 @@ const state = {
   data: {nodes: [], files: [], edges: [], hits: []},
   trash: false, tag: null, focused: false, showMapFiles: true,
   graphGroup: "", graphItems: [], graphListLimit: 100,
-  graphTopics: new Map(), graphData: null, graphFocusId: null, graphGrouping: "topic", manualGraph: false,
+  graphTopics: new Map(), graphData: null, graphFocusId: null, graphGrouping: "topic",
   sourceMode: false,
   view: "home", // home | map | db | note | file
   library: "notes", tabs: [], files: [], fileSequence: 0,
@@ -440,9 +440,8 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   state.graphTopics.clear();
   state.graphData = null;
   state.graphFocusId = null;
-  state.manualGraph = false;
-  graph.manualPlacement = false;
-  $("manual-graph").setAttribute("aria-pressed", "false");
+  graph.manualPlacement = true;
+  $("relayout").disabled = false;
   graph.clear();
   $("graph-list").replaceChildren();
   $("search-results-status").textContent = "";
@@ -992,9 +991,9 @@ function renderGraph() {
   state.graphItems = shown;
   const shownIds = new Set(shown.map(item => item.id));
   const shownEdges = edges.filter(([from, to]) => shownIds.has(from) && shownIds.has(to));
-  const positions = state.manualGraph ? {
+  const positions = {
     ...state.positions, ...Object.fromEntries([...state.positionWrites].map(([id, write]) => [id, write.position])),
-  } : {};
+  };
   const hadPath = Boolean(graph.pathNodes);
   graph.setData(shown, shownEdges, validOrigin ? selected : null, [...allGroups], positions);
   renderGraphGroups(candidates, groups);
@@ -1198,9 +1197,9 @@ $("graph-mode").addEventListener("change", event => {
   $("graph").hidden = list;
   $("graph-list-panel").hidden = !list;
   $("graph-help").hidden = list;
-  $("graph-help").textContent = event.target.value === "3d" ? "Drag to orbit · Scroll or pinch to zoom" : "Drag to pan · Scroll or pinch to zoom";
+  $("graph-help").textContent = event.target.value === "3d" ? "Drag a node to move · Background to orbit · Scroll or pinch to zoom" : "Drag a node to move · Background to pan · Scroll or pinch to zoom";
   $("graph").setAttribute("aria-label", event.target.options[event.target.selectedIndex].text + " knowledge graph");
-  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "path-btn", "manual-graph", "relayout", "zoom-in", "zoom-out", "graph-zoom"]) {
+  for (const id of ["fit", "snapshot-btn", "living-toggle", "labels", "path-btn", "relayout", "zoom-in", "zoom-out", "graph-zoom"]) {
     $(id).hidden = list;
   }
   if (!list) {
@@ -4004,21 +4003,33 @@ document.addEventListener("keydown", event => {
     $("graph-controls-toggle").focus();
   }
 });
-$("relayout").addEventListener("click", () => {
-  state.manualGraph = false;
+$("relayout").addEventListener("click", () => void run(async () => {
+  const control = $("relayout"), session = state.session;
+  if (!state.unlocked || state.trash || control.disabled) return;
+  control.disabled = true;
+  graph.cancelMove();
+  if (graph.gesture) graph.gesture.moveNode = false;
   graph.manualPlacement = false;
-  $("manual-graph").setAttribute("aria-pressed", "false");
-  if (!state.focused) state.graphFocusId = null;
-  $("path-result").textContent = "";
-  renderGraph();
-  graph.relayout();
-});
-$("manual-graph").addEventListener("click", () => {
-  state.manualGraph = !state.manualGraph;
-  graph.manualPlacement = state.manualGraph;
-  $("manual-graph").setAttribute("aria-pressed", String(state.manualGraph));
-  renderGraph();
-});
+  try {
+    // Finish queued drags before clearing persisted coordinates.
+    await Promise.allSettled([...state.positionWrites.values()].map(write => write.promise));
+    if (!state.unlocked || state.session !== session) return;
+    await request("/graph/positions/reset", {body: {}});
+    if (!state.unlocked || state.session !== session) return;
+    state.positionWrites.clear();
+    state.positions = {};
+    ++state.positionRevision;
+    if (!state.focused) state.graphFocusId = null;
+    $("path-result").textContent = "";
+    renderGraph();
+    graph.relayout();
+  } finally {
+    if (state.session === session) {
+      graph.manualPlacement = true;
+      control.disabled = false;
+    }
+  }
+}));
 $("fit").addEventListener("click", () => graph.fit());
 $("zoom-in").addEventListener("click", () => graph.zoom(1.25));
 $("zoom-out").addEventListener("click", () => graph.zoom(0.8));
@@ -4073,6 +4084,9 @@ function setFolderMode(action) {
   $("folder-submit").textContent = deleting ? "Delete folder" : "Save";
   $("folder-submit").classList.toggle("danger", deleting);
   $("folder-submit").classList.toggle("primary", !deleting);
+  $("folder-delete-choice").hidden = !deleting;
+  $("folder-delete-contents").checked = false;
+  $("folder-delete-contents").disabled = deleting;
   $("folder-delete-summary").hidden = !deleting;
   $("folder-delete-summary").textContent = "Checking folder contents…";
   $("folder-error").hidden = true;
@@ -4088,6 +4102,16 @@ function openFolderManager(path = "", action = "") {
   $("folder-dialog").showModal();
   setFolderMode(action);
 }
+function renderFolderDeleteSummary() {
+  const result = folderDeletePreview;
+  if (!result) return;
+  const prefix = `${result.folderCount} folder(s), ${result.noteCount} note(s), ${result.fileCount} standalone file(s). `;
+  const parent = folderTarget.includes("/") ? folderTarget.slice(0, folderTarget.lastIndexOf("/")).replaceAll("/", " / ") : "Notes (root)";
+  $("folder-delete-summary").textContent = prefix + ($("folder-delete-contents").checked
+    ? "All contained notes and files move to Trash and can be restored. Nothing is permanently deleted."
+    : `Only this folder is removed. Its notes, files and subfolders move to ${parent}, keeping their contents and links.`);
+}
+$("folder-delete-contents").addEventListener("change", renderFolderDeleteSummary);
 async function previewFolderDelete() {
   if (!folderTarget || !$("folder-dialog").open) return;
   setFolderMode("delete");
@@ -4099,7 +4123,8 @@ async function previewFolderDelete() {
     if (folderSequence !== sequence || !$("folder-dialog").open || state.session !== session || !state.unlocked) return;
     if (result.folder !== target || !result.token || ![result.noteCount,result.fileCount,result.folderCount].every(n=>Number.isSafeInteger(n)&&n>=0)) throw new Error("Invalid folder preview. Nothing was deleted.");
     folderDeletePreview = result;
-    $("folder-delete-summary").textContent = `${result.folderCount} folder(s), ${result.noteCount} note(s), ${result.fileCount} standalone file(s). Notes and files move to Trash and can be restored; empty folders are removed. This does not permanently delete notes or files.`;
+    $("folder-delete-contents").disabled = false;
+    renderFolderDeleteSummary();
     $("folder-submit").disabled = false;
     $("folder-cancel").focus();
   } catch(error) {
@@ -4110,7 +4135,12 @@ async function previewFolderDelete() {
 }
 function finishFolderDelete(result, target) {
   const moved = new Set(result.ids || []), files = new Set(result.fileIds || []);
-  state.folders = new Set([...state.folders].filter(p=>p!==target&&!p.startsWith(target+"/")));
+  if (result.deleteContents === false) {
+    const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
+    state.folders = new Set([...state.folders].filter(p => p !== target).map(p => p.startsWith(target+"/")
+      ? [parent, p.slice(target.length+1)].filter(Boolean).join("/") : p));
+    if (parent) expandFolder(parent);
+  } else state.folders = new Set([...state.folders].filter(p=>p!==target&&!p.startsWith(target+"/")));
   forgetNotes(moved);
   invalidateTrashedItems([...moved,...files]);
   state.tabs = state.tabs.filter(tab => !moved.has(tab.id) && !files.has(tab.id));
@@ -4130,19 +4160,26 @@ $("folder-form").addEventListener("submit", async event => {
   event.preventDefault(); if(!folderAction || $("folder-submit").disabled) return;
   $("folder-submit").disabled = true; $("folder-error").hidden = true;
   const session = state.session, target = folderTarget, action = folderAction, sequence = folderSequence;
-  const deleting = action === "delete";
+  const deleting = action === "delete", deleteContents = deleting && $("folder-delete-contents").checked;
+  if (deleting) $("folder-delete-contents").disabled = true;
   try {
     if (!await flush()) throw new Error("Save the open note first.");
     await state.fieldWrites;
     if (!state.unlocked || state.session!==session || folderSequence!==sequence || !$("folder-dialog").open) return;
     if(deleting && !folderDeletePreview?.token) throw new Error("Review the folder before deleting.");
-    const body = deleting ? {action,folder:target,token:folderDeletePreview.token} : {action,[action==="rename"?"folder":"parent"]:target,name:$("folder-name").value};
+    const body = deleting ? {action,folder:target,token:folderDeletePreview.token,deleteContents} : {action,[action==="rename"?"folder":"parent"]:target,name:$("folder-name").value};
     // Keep the dialog open while the confirmed mutation is in flight.
     $("folder-close").disabled = $("folder-cancel").disabled = true;
     const result = await request("/folders", {body});
     if(!state.unlocked || state.session!==session) return;
-    if(deleting) finishFolderDelete(result,target);
-    else {
+    if(deleting) {
+      finishFolderDelete(result,target);
+      if (!deleteContents && state.note && result.updated?.includes(state.note.id)) {
+        const id=state.note.id;
+        const note=await request(`/notes/${id}`);
+        if(state.note?.id===id && state.session===session) renderEditor(note);
+      }
+    } else {
       if(action==="rename") {
         state.folders = new Set([...state.folders].map(p=>p===target||p.startsWith(target+"/")?result.folder+p.slice(target.length):p));
         if(state.note && result.updated?.includes(state.note.id)) {
@@ -4156,7 +4193,7 @@ $("folder-form").addEventListener("submit", async event => {
     state.tag=null; $("search").value="";
     await refresh(); if(state.library==="files") await refreshFiles();
     if(folderSequence===sequence) $("folder-dialog").close();
-    status(deleting ? "Folder deleted. Notes and files moved to Trash." : action==="rename"?"Folder renamed.":"Folder created.");
+    status(deleting ? (deleteContents ? "Folder deleted. Notes and files moved to Trash." : "Folder removed. Notes and files kept.") : action==="rename"?"Folder renamed.":"Folder created.");
   } catch(error) {
     if (folderSequence!==sequence || !$("folder-dialog").open) return;
     if (deleting) { folderDeletePreview=null; $("folder-delete-summary").textContent="Close and review the folder again before retrying."; }
@@ -4164,7 +4201,10 @@ $("folder-form").addEventListener("submit", async event => {
   }
   finally {
     $("folder-close").disabled = $("folder-cancel").disabled = false;
-    if(folderSequence===sequence) $("folder-submit").disabled=deleting&&!folderDeletePreview;
+    if(folderSequence===sequence) {
+      $("folder-submit").disabled=deleting&&!folderDeletePreview;
+      $("folder-delete-contents").disabled=deleting&&!folderDeletePreview;
+    }
   }
 });
 $("folder-dialog").addEventListener("cancel", event=>{if($("folder-close").disabled)event.preventDefault();});
