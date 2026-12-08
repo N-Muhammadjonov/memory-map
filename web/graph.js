@@ -407,6 +407,15 @@ export class NoteGraph {
     canvas.addEventListener("lostpointercapture", e => this.pointerUp(e, false));
     canvas.addEventListener("contextmenu", e => e.preventDefault());
     canvas.addEventListener("pointerleave", () => this.pointAt(null));
+    // A hover is a transient pause, never a change to the Auto-rotate preference.
+    // Clear stale hit targets when a native WebView/overlay takes the pointer.
+    canvas.ownerDocument.addEventListener("pointermove", e => {
+      if (this.hover && !this.pointers.size && e.target !== canvas) this.pointAt(null);
+    }, {capture: true, passive: true});
+    canvas.ownerDocument.addEventListener("pointerout", e => {
+      if (!e.relatedTarget && !this.pointers.size) this.pointAt(null);
+    }, true);
+    window.addEventListener("blur", () => this.pointAt(null));
     canvas.addEventListener("wheel", e => {
       e.preventDefault();
       this.flyAnim = null;
@@ -686,7 +695,6 @@ export class NoteGraph {
       this.focusedNode = null;
       this.flyAnim = null;
       this.centeredFocus = false;
-      this.stopRotation();
       this.startLoop();
       return null;
     }
@@ -878,7 +886,7 @@ export class NoteGraph {
     if (this.canvas.clientWidth <= 0 || this.canvas.clientHeight <= 0) return;
 
     const interacting = this.pointers.size > 0 || Boolean(this.hover) || Boolean(this.flyAnim);
-    const momentum = !this.focusedNode && !this.flyAnim && !this.pointers.size && this.mode === "3d" && !this.reducedMotion &&
+    const momentum = !this.focusedNode && !interacting && this.mode === "3d" && !this.reducedMotion &&
       Math.hypot(...this.orbitMomentum) > .0008;
     if (momentum) {
       const step = dt / 16.67;
@@ -1142,6 +1150,7 @@ export class NoteGraph {
     const rect = this.canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
+    if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
     let nearest = null;
     let distance = Infinity;
     for (let i = this.projected.length - 1; i >= 0; i--) {
@@ -1161,6 +1170,7 @@ export class NoteGraph {
   pointAt(point) {
     if (this.hover?.id === point?.id) return;
     this.hover = point;
+    if (point) this.orbitMomentum = [0, 0];
     this.canvas.classList.toggle("can-open", Boolean(point));
     this.startLoop();
   }
@@ -1169,7 +1179,8 @@ export class NoteGraph {
     if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
     this.flyAnim = null;
     this.centeredFocus = false;
-    this.stopRotation();
+    // Press/drag temporarily pauses orbit. Only selecting a node disables it.
+    this.orbitMomentum = [0, 0];
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, [event.clientX, event.clientY]);
     const moved = this.pointers.size > 1;
@@ -1250,8 +1261,10 @@ export class NoteGraph {
     const repeat = activate && this.gesture && !this.gesture.moved && previous && this.focusedNode === previous.id &&
       now - previous.time <= 600 && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 14;
     if (repeat) {
+      this.stopRotation();
       this.onOpen(previous.id);
     } else if (point && this.gesture && !this.gesture.moved && point.id === this.gesture.node?.id) {
+      this.stopRotation();
       if (this.onInspect && this.focusedNode !== point.id) {
         this.lastTap = {id: point.id, x: event.clientX, y: event.clientY, time: now};
         this.onInspect(point.id);
@@ -1264,7 +1277,10 @@ export class NoteGraph {
     }
     if (activate) this.commitMove();
     else this.cancelMove();
-    this.pointAt(point);
+    // Touch taps do not have a persistent mouse hover; cancellation or release
+    // outside the canvas must also release the temporary pause.
+    const underPointer = this.canvas.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    this.pointAt(activate && event.pointerType !== "touch" && underPointer === this.canvas ? this.hit(event) : null);
     this.gesture = null;
   }
 

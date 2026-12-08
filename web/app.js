@@ -4,7 +4,7 @@ import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
 import {localDateTime, reminderCalendarFile, utcReminder, dateKey, monthDays, calendarEntries, buildRoadmaps} from "./work-planning.js";
-import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-folder-graph1";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-hover-resume1";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
@@ -4107,9 +4107,11 @@ function renderFolderDeleteSummary() {
   if (!result) return;
   const prefix = `${result.folderCount} folder(s), ${result.noteCount} note(s), ${result.fileCount} standalone file(s). `;
   const parent = folderTarget.includes("/") ? folderTarget.slice(0, folderTarget.lastIndexOf("/")).replaceAll("/", " / ") : "Notes (root)";
+  const aliases = Object.entries(result.renamedFolders || {});
+  const notice = aliases.length ? ` Export-reserved folder names will be renamed safely: ${aliases.map(([from,to]) => `${from} → ${to}`).join(", ")}.` : "";
   $("folder-delete-summary").textContent = prefix + ($("folder-delete-contents").checked
     ? "All contained notes and files move to Trash and can be restored. Nothing is permanently deleted."
-    : `Only this folder is removed. Its notes, files and subfolders move to ${parent}, keeping their contents and links.`);
+    : `Only this folder is removed. Its notes, files and subfolders move to ${parent}, keeping their contents and links.${notice}`);
 }
 $("folder-delete-contents").addEventListener("change", renderFolderDeleteSummary);
 async function previewFolderDelete() {
@@ -4137,8 +4139,12 @@ function finishFolderDelete(result, target) {
   const moved = new Set(result.ids || []), files = new Set(result.fileIds || []);
   if (result.deleteContents === false) {
     const parent = target.includes("/") ? target.slice(0, target.lastIndexOf("/")) : "";
-    state.folders = new Set([...state.folders].filter(p => p !== target).map(p => p.startsWith(target+"/")
-      ? [parent, p.slice(target.length+1)].filter(Boolean).join("/") : p));
+    const aliases = result.renamedFolders || {};
+    state.folders = new Set([...state.folders].filter(p => p !== target).map(p => {
+      if (!p.startsWith(target+"/")) return p;
+      const [first,...rest] = p.slice(target.length+1).split("/");
+      return [parent, Object.hasOwn(aliases,first) ? aliases[first] : first,...rest].filter(Boolean).join("/");
+    }));
     if (parent) expandFolder(parent);
   } else state.folders = new Set([...state.folders].filter(p=>p!==target&&!p.startsWith(target+"/")));
   forgetNotes(moved);

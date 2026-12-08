@@ -165,16 +165,58 @@ def rename_folder(v,body):
     return relocate_folder(v,old,new)
 
 
+EXPORT_ROOT_NAMES = {'assets', '_meta', 'xotira', 'content'}
+
+
+def unwrap_root_aliases(v, old, new, names=None, rec=None):
+    """Keep export namespaces free without blocking a non-destructive unwrap.
+
+    Only direct child folders entering the vault root need an alias. Reserve
+    existing and incoming names case-insensitively before choosing any alias.
+    Include trashed paths, so a later restore cannot collide with moved content.
+    """
+    if new:
+        return {}
+    names=folders(v,include_trash=True) if names is None else names
+    rec=records(v) if rec is None else rec
+    prefix=old+'/'
+    children={p[len(prefix):] for p in names if p.startswith(prefix) and '/' not in p[len(prefix):]}
+    reserved=sorted((name for name in children if norm(name) in EXPORT_ROOT_NAMES),key=lambda name:(norm(name),name))
+    if not reserved:
+        return {}
+    used=set(EXPORT_ROOT_NAMES)
+    used.update(norm(p.split('/',1)[0]) for p in names if not under(p,old))
+    used.update(norm(name) for name in children)
+    used.update(norm(filename(n.title)) for n in v.notes.values() if not n.storage_only and not n.path)
+    for _,path in all_paths(v,rec):
+        if path.startswith(prefix):
+            tail=path[len(prefix):]
+            if '/' not in tail:used.add(norm(tail))
+        elif not under(path,old):
+            used.add(norm(path.split('/',1)[0]))
+    aliases={}
+    for name in reserved:
+        suffix=2
+        while norm(f'{name} ({suffix})') in used:suffix+=1
+        dest=f'{name} ({suffix})'
+        aliases[name]=dest
+        used.add(norm(dest))
+    return aliases
+
+
 def relocate_folder(v,old,new,*,unwrap=False):
     """Atomically move paths and their resolved references, preserving note/file IDs."""
     names=folders(v,include_trash=True);rec=records(v)
     other={p for p in names if not under(p,old)}
     if not unwrap:check_destination(v,new,other,rec)
+    aliases=unwrap_root_aliases(v,old,new,names,rec) if unwrap else {}
     def mapped(path):
         if not path or not under(path,old):return path
         if not unwrap:return new+path[len(old):]
         if path==old:return new
-        return '/'.join(filter(None,(new,path[len(old)+1:])))
+        tail=path[len(old)+1:]
+        first,sep,rest=tail.partition('/')
+        return '/'.join(filter(None,(new,aliases.get(first,first)+sep+rest)))
     def split_path(path):
         src,sep,rel=path.partition('/')
         return (src,rel) if sep else ('',src)
@@ -186,8 +228,6 @@ def relocate_folder(v,old,new,*,unwrap=False):
             dest=mapped(path);key=norm(dest)
             if key in destinations:fail('A folder with this name already exists in the destination. Rename it first.',409)
             destinations.add(key)
-        if not new and any(norm(mapped(path)) in {'assets','_meta','xotira','content'} for path in names if path!=old and under(path,old)):
-            fail('A resulting root folder name is reserved for exports.',409)
     original_notes=dict(v.notes); proposed=dict(original_notes); file_edits=[]
     locked=v.locked_note_ids()
     for ident,n in original_notes.items():
@@ -260,7 +300,7 @@ def relocate_folder(v,old,new,*,unwrap=False):
             if cursor.rowcount!=1:fail('A file changed. No content was moved.',409)
         settings.save(v,KEY,sorted(values),transaction=db)
     v.notes.update((n.id,n) for n in updates);v.changes+=max(1,len(updates)+len(file_edits))
-    return {'folder':new,'folders':sorted(folders(v)),'updated':[n.id for n in updates],'files':len(file_edits)}
+    return {'folder':new,'folders':sorted(folders(v)),'updated':[n.id for n in updates],'files':len(file_edits),'renamedFolders':aliases}
 
 def deletion_plan(v, body):
     """Resolve an exact active folder subtree, including off-screen managed files."""
@@ -278,9 +318,10 @@ def deletion_plan(v, body):
     children=sorted(x for x in folders(v) if under(x,target))
     removed=sorted(x for x in values if under(x,target))
     # The confirmation covers exact identities, revisions, paths and file metadata.
-    snapshot=[target,children,removed,[(n.id,n.revision,n.trashed,full_note(n)) for n in all_notes],[(ident,owner,d) for ident,owner,_,d in all_files]]
+    aliases=unwrap_root_aliases(v,target,directory(target))
+    snapshot=[target,children,removed,aliases,[(n.id,n.revision,n.trashed,full_note(n)) for n in all_notes],[(ident,owner,d) for ident,owner,_,d in all_files]]
     token=hashlib.sha256(json.dumps(snapshot,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
-    summary={'folder':target,'noteCount':len(notes),'fileCount':len(files),'folderCount':len(children),'token':token}
+    summary={'folder':target,'noteCount':len(notes),'fileCount':len(files),'folderCount':len(children),'token':token,'renamedFolders':aliases}
     return summary,notes,files,values
 
 

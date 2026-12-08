@@ -140,6 +140,55 @@ class V54APIIntegration(unittest.TestCase):
                 self.assertEqual(app.call("/api/notes/" + first)["path"], "First.md")
                 self.assertEqual(app.call("/api/graph")["positions"][first], [3, 2, 1])
 
+    def test_reserved_root_names_keep_contents(self):
+        with TemporaryDirectory(prefix="memorymap-v54-root-") as tmp:
+            path = Path(tmp) / "v54.xotira"
+            with LocalApp(path) as app:
+                app.call("/api/create", {"password": PASSWORD})
+                app.import_folder("Second-Brain-Enriched", {
+                    "Main.md": b"[[content/Reading]]\n[photo](assets/Images/photo.png)",
+                    "content/Reading.md": b"[[../Main]]",
+                    "assets/Images/photo.png": b"preserved image bytes",
+                    "_meta/Metadata.md": b"metadata note",
+                    "xotira/Archive.md": b"archive note",
+                })
+                def folder(action, **values):
+                    return app.call("/api/folders", {"action": action, **values})
+                graph = app.call("/api/graph")
+                ids = {n["path"]: n["id"] for n in graph["nodes"]}
+                main, reading = ids["Main.md"], ids["content/Reading.md"]
+                file = next(f for f in graph["files"] if f["path"] == "assets/Images/photo.png")
+                note = lambda ident: app.call("/api/notes/" + ident)
+                before = {ident: set(note(ident)["links"].values()) for ident in (main, reading)}
+                self.assertIn(reading, before[main])
+                self.assertIn(file["id"], before[main])
+                self.assertIn(main, before[reading])
+                folder("create", name="content (2)", parent="")
+                preview = folder("delete-preview", folder="Second-Brain-Enriched")
+                self.assertEqual(preview["renamedFolders"], {
+                    "content": "content (3)", "assets": "assets (2)",
+                    "_meta": "_meta (2)", "xotira": "xotira (2)"})
+                folder("create", name="content (3)", parent="")
+                self.assert_status(409, lambda: folder("delete", folder="Second-Brain-Enriched",
+                                                       token=preview["token"], deleteContents=False))
+                preview = folder("delete-preview", folder="Second-Brain-Enriched")
+                result = folder("delete", folder="Second-Brain-Enriched", token=preview["token"],
+                                deleteContents=False)
+                self.assertEqual(result["renamedFolders"]["content"], "content (4)")
+                self.assertEqual(result["ids"], [])
+                self.assertEqual(result["fileIds"], [])
+                self.assertFalse(note(main)["trashed"])
+                self.assertFalse(note(reading)["trashed"])
+                self.assertEqual(note(reading)["source"], "content (4)")
+                self.assertEqual(note(reading)["path"], "Reading.md")
+                self.assertEqual({ident: set(note(ident)["links"].values()) for ident in (main, reading)}, before)
+                self.assertEqual(app.call(f"/api/notes/{file['noteId']}/files/{file['id']}", raw=True), b"preserved image bytes")
+                self.assertNotIn("Second-Brain-Enriched", app.call("/api/folders")["folders"])
+            with LocalApp(path) as app:
+                app.call("/api/unlock", {"password": PASSWORD})
+                self.assertIn("content (4)", app.call("/api/folders")["folders"])
+                self.assertFalse(app.call("/api/notes/" + reading)["trashed"])
+
     def test_new_web_modules_are_served(self):
         with TemporaryDirectory(prefix="memorymap-v54-web-") as tmp:
             with LocalApp(Path(tmp) / "v54.xotira") as app:
