@@ -12,11 +12,12 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = "94049696cffa7182c142f5b22de63ef73060617afd2b7aeb3c12f71b37311daf"
 WEB = {
+    "spelling.js": "ef1918855c1d665092f620865a774498eb3ef9c6312ae602127d8137b98b20fe",
     "trash-drop.js": "550237e001d241647210e324aa556d4e1046d6b74172f89eb80d6525f9f7294d",
-    "app.js": "a05db291d1fa05658f8421c2001bd91c23eed84c240c37e925982604586222d7",
+    "app.js": "f0f909c33a864dcca300a89ab12884f3b6bb9eb83bf3b355259a94cd52e36056",
     "folder.js": "0d5619d35a1969841699ef37a066fd24ba1adfdfc22966a42a3385f2ccd71a4a",
-    "graph.js": "4d6561c71972849fa0ee51ea06515439dc4b385ddb3e32498ae2a6aa204e8b2a",
-    "index.html": "265570ce03ba7146525cbbaf3f89cf7275521baba1bd349205de1ef41eefc053",
+    "graph.js": "7bce14eb4f30394388ff16a926c50f437016bab4323f1e5905614a85ab63babf",
+    "index.html": "75b927a5bed68a960aa6619530f343da34525d773e92f25763f4c8e40ad63274",
     "styles.css": "733fde32841334299e54f5db97ddae4753875ce94929355093d55c7dadbb6411",
     "notion-editor.js": "ed3f140d4e2f4c724118201b1ce563b4d909ebcde1b4effc272c9319ad19b257",
     "note-tools.js": "931ecb538f1a1d72c547ac26a5b5272480b540d8ce107a839df4f542909137fd",
@@ -68,6 +69,8 @@ def check(root):
     for name in ("tests/test_v54_sidebar_order.py", "tests/browser/sidebar_v54.py"):
         if not (root / name).is_file():
             failures.append(f"Missing sidebar regression: {name}")
+    if not (root / "tests/browser/motion_v54.py").is_file():
+        failures.append("Missing spelling and camera motion regression suite")
     return failures
 
 

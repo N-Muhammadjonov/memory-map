@@ -99,6 +99,28 @@ function orientation() {
   return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 }
 
+const dot3 = (a, b) => a.reduce((sum, value, i) => sum + value * b[i], 0);
+const cross3 = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+
+function focusTurn(basis, position) {
+  const length = Math.hypot(...position);
+  if (length < 1e-8) return {axis: basis[1].slice(), angle: 0};
+  const forward = basis[2], direction = position.map(value => value / length);
+  const cross = cross3(forward, direction), sine = Math.hypot(...cross);
+  const cosine = Math.max(-1, Math.min(1, dot3(forward, direction)));
+  const axis = sine > 1e-8 ? cross.map(value => value / sine) : basis[1].slice();
+  // Shortest arc, bounded to avoid an unexpectedly large camera spin.
+  return {axis, angle: Math.min(Math.PI / 3, Math.atan2(sine, cosine))};
+}
+
+function rotatedBasis(basis, axis, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return basis.map(vector => {
+    const cross = cross3(axis, vector), projection = dot3(axis, vector);
+    return vector.map((value, i) => value*c + cross[i]*s + axis[i]*projection*(1-c));
+  });
+}
+
 function overlaps(a, b) {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 }
@@ -324,13 +346,14 @@ function graphSample(nodes, edges, required, pathEdges) {
 }
 
 export class NoteGraph {
-  constructor(canvas, onOpen, onActivity, onMove, onZoom = () => {}, onInspect = null) {
+  constructor(canvas, onOpen, onActivity, onMove, onZoom = () => {}, onInspect = null, onLivingChange = () => {}) {
     this.canvas = canvas;
     this.onOpen = onOpen;
     this.onActivity = onActivity;
     this.onMove = onMove;
     this.onZoom = onZoom;
     this.onInspect = onInspect;
+    this.onLivingChange = onLivingChange;
     this.context = canvas.getContext("2d", {alpha: false});
 
     this.points = [];
@@ -364,6 +387,7 @@ export class NoteGraph {
     this.visibleCount = 0;
     this.alpha = 0.35;
     this.flyAnim = null;
+    this.centeredFocus = false;
     this.lastFrameTime = 0;
 
     this.frame = 0;
@@ -413,13 +437,17 @@ export class NoteGraph {
     this.canvas.width = Math.max(1, Math.floor(width * ratio));
     this.canvas.height = Math.max(1, Math.floor(height * ratio));
     if (this.autoFit) this.fit();
-    else this.startLoop();
+    else {
+      if (this.centeredFocus && !this.flyAnim) this.centerFocus();
+      this.startLoop();
+    }
   }
 
   setViewportInsets(top, bottom) {
     if (top === this.viewportInsets?.top && bottom === this.viewportInsets?.bottom) return;
     this.viewportInsets = {top, bottom};
     if (this.autoFit) this.fit();
+    else if (this.centeredFocus && !this.flyAnim) { this.centerFocus(); this.startLoop(); }
   }
 
   groupColor(group) {
@@ -439,6 +467,7 @@ export class NoteGraph {
     if (this.focusedNode && !nodes.some(node => node.id === this.focusedNode)) {
       this.focusedNode = null;
       this.flyAnim = null;
+      this.centeredFocus = false;
     }
     if (this.pathNodes) {
       const remaining = new Set(this.pathEdges);
@@ -570,6 +599,7 @@ export class NoteGraph {
     this.alpha = 0;
 
     if (this.autoFit || !hadPoints) this.fit();
+    else if (this.centeredFocus && !this.flyAnim) this.centerFocus();
     // Clear the previous bitmap synchronously; a paused/hidden animation frame
     // must not leave deleted nodes painted when the graph is shown again.
     if (this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) this.draw();
@@ -605,8 +635,41 @@ export class NoteGraph {
 
   toggleLiving() {
     this.living = !this.living;
+    this.onLivingChange(this.living);
     if (this.living) this.startLoop();
     return this.living;
+  }
+
+  stopRotation() {
+    this.orbitMomentum = [0, 0];
+    if (this.living) {
+      this.living = false;
+      this.onLivingChange(false);
+    }
+  }
+
+  centerFocus() {
+    const target = this.points.find(point => point.id === this.focusedNode);
+    if (!target) return;
+    const [x, y] = this.project(target), [top, bottom] = this.viewportPadding();
+    this.pan = [-x*this.scale, (top-bottom)/2 - y*this.scale];
+  }
+
+  advanceFocus(now) {
+    const anim = this.flyAnim;
+    if (!anim) return;
+    const target = this.points.find(point => point.id === anim.id);
+    if (!target || this.focusedNode !== anim.id) { this.flyAnim = null; return; }
+    const t = Math.max(0, Math.min(1, (now-anim.startTime)/anim.duration));
+    // Smooth acceleration and deceleration; never hand off to an endless orbit.
+    const ease = t*t*t*(t*(6*t-15)+10);
+    this.basis = rotatedBasis(anim.startBasis, anim.axis, anim.angle*ease);
+    this.scale = anim.startScale * Math.pow(anim.endScale/anim.startScale, ease);
+    const [x, y] = this.project(target), [top, bottom] = this.viewportPadding();
+    this.pan = [anim.startOffset[0]*(1-ease) - x*this.scale,
+      anim.startOffset[1]*(1-ease) + (top-bottom)/2*ease - y*this.scale];
+    this.onZoom(this.scale/this.fitScale);
+    if (t === 1) { this.flyAnim = null; this.centerFocus(); }
   }
 
   reheat() {
@@ -619,6 +682,8 @@ export class NoteGraph {
     if (!q) {
       this.focusedNode = null;
       this.flyAnim = null;
+      this.centeredFocus = false;
+      this.stopRotation();
       this.startLoop();
       return null;
     }
@@ -627,33 +692,45 @@ export class NoteGraph {
       nodes.find(p => p.title.toLowerCase() === q) ||
       nodes.find(p => p.title.toLowerCase().includes(q));
     if (!match) return null;
+    this.stopRotation();
+    this.flyAnim = null;
     this.focusedNode = match.id;
     if (this.pathNodes) this.clearPath();
     else if (!this.points.some(p => p.id === match.id)) this.setData(nodes, edges, selection, groups, positions);
     const target = this.points.find(p => p.id === match.id);
     if (!target) return null;
-    const [px, py] = this.project(target);
+    // Stop physical settling too, so the camera has a fixed, real target.
+    this.alpha = 0;
+    for (const point of this.points) point.velocity = [0, 0, 0];
+    const startBasis = this.basis.map(axis => axis.slice());
+    const turn = this.mode === "3d" ? focusTurn(startBasis, target.position) : {axis: startBasis[1], angle: 0};
+    const finalBasis = rotatedBasis(startBasis, turn.axis, turn.angle);
+    const [startX, startY] = this.project(target);
+    const [px, py] = this.project(target, finalBasis);
     const [top, bottom] = this.viewportPadding();
     const neighbors = this.neighbors.get(target.id);
     let spanX = 1, spanY = 1;
     for (const point of this.points) {
       if (!neighbors?.has(point.id)) continue;
-      const [x, y] = this.project(point);
+      const [x, y] = this.project(point, finalBasis);
       spanX = Math.max(spanX, Math.abs(x - px));
       spanY = Math.max(spanY, Math.abs(y - py));
     }
     const width = Math.max(20, this.width / 2 - Math.min(74, this.width * .13));
     const height = Math.max(20, (this.height - top - bottom) / 2 - 24);
-    const targetScale = Math.max(this.fitScale * .62, Math.min(this.fitScale * 2.1, width / spanX, height / spanY));
+    // Focus means approach, never zoom out. Keep nearby connections in view
+    // where possible, but prioritize the selected node over distant neighbors.
+    const targetScale = Math.max(this.scale, this.fitScale * 1.4,
+      Math.min(this.fitScale * 2.6, width / spanX, height / spanY));
     this.flyAnim = {
-      startPan: [...this.pan],
-      endPan: [-px * targetScale, (top - bottom) / 2 - py * targetScale],
-      startScale: this.scale,
-      endScale: targetScale,
-      startTime: performance.now(),
-      duration: this.reducedMotion ? 1 : 460,
+      id: target.id, startBasis, ...turn,
+      startOffset: [this.pan[0]+startX*this.scale, this.pan[1]+startY*this.scale],
+      startScale: this.scale, endScale: targetScale,
+      startTime: performance.now(), duration: this.reducedMotion ? 1 : 640,
     };
     this.autoFit = false;
+    this.centeredFocus = true;
+    if (this.reducedMotion) this.advanceFocus(this.flyAnim.startTime + this.flyAnim.duration);
     this.startLoop();
     return target;
   }
@@ -798,7 +875,7 @@ export class NoteGraph {
     if (this.canvas.clientWidth <= 0 || this.canvas.clientHeight <= 0) return;
 
     const interacting = this.pointers.size > 0 || Boolean(this.hover) || Boolean(this.flyAnim);
-    const momentum = !this.pointers.size && this.mode === "3d" && !this.reducedMotion &&
+    const momentum = !this.focusedNode && !this.flyAnim && !this.pointers.size && this.mode === "3d" && !this.reducedMotion &&
       Math.hypot(...this.orbitMomentum) > .0008;
     if (momentum) {
       const step = dt / 16.67;
@@ -812,15 +889,7 @@ export class NoteGraph {
     }
     if (!this.reducedMotion && this.alpha > 0.003) this.stepPhysics();
 
-    if (this.flyAnim) {
-      const t = Math.min(1, (now - this.flyAnim.startTime) / this.flyAnim.duration);
-      const ease = 1 - Math.pow(1 - t, 3);
-      this.pan[0] = this.flyAnim.startPan[0] + (this.flyAnim.endPan[0] - this.flyAnim.startPan[0]) * ease;
-      this.pan[1] = this.flyAnim.startPan[1] + (this.flyAnim.endPan[1] - this.flyAnim.startPan[1]) * ease;
-      this.scale = this.flyAnim.startScale + (this.flyAnim.endScale - this.flyAnim.startScale) * ease;
-      this.onZoom(this.scale / this.fitScale);
-      if (t >= 1) this.flyAnim = null;
-    }
+    if (this.flyAnim) this.advanceFocus(now);
 
     this.draw(now);
 
@@ -855,7 +924,7 @@ export class NoteGraph {
     this.fit();
   }
 
-  project(point) {
+  project(point, basis = this.basis) {
     const [x, y, z] = point.position;
     const base = Math.min(this.width, this.height) * 0.16;
     if (this.mode === "2d") {
@@ -863,7 +932,7 @@ export class NoteGraph {
       return [x * base, y2d * base, 0, 1];
     }
     if (this.mode === "layered") return [(x + z * 0.32) * base, (y - z * 0.32) * base, z, 1];
-    const [h, v, depth] = this.basis.map(axis => axis[0] * x + axis[1] * y + axis[2] * z);
+    const [h, v, depth] = basis.map(axis => axis[0] * x + axis[1] * y + axis[2] * z);
     const camera = this.cameraDepth || CAMERA_DEPTH;
     const perspective = camera / Math.max(camera * 0.28, camera - depth);
     return [h * base * perspective, v * base * perspective, depth, perspective];
@@ -1096,7 +1165,8 @@ export class NoteGraph {
   pointerDown(event) {
     if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
     this.flyAnim = null;
-    this.orbitMomentum = [0, 0];
+    this.centeredFocus = false;
+    this.stopRotation();
     this.canvas.setPointerCapture(event.pointerId);
     this.pointers.set(event.pointerId, [event.clientX, event.clientY]);
     const moved = this.pointers.size > 1;
@@ -1171,7 +1241,7 @@ export class NoteGraph {
     const previous = this.lastTap;
     this.lastTap = null;
     const now = performance.now();
-    if (activate && this.gesture?.orbit && performance.now() - this.gesture.orbitTime < 95) {
+    if (activate && !this.focusedNode && this.gesture?.orbit && performance.now() - this.gesture.orbitTime < 95) {
       this.orbitMomentum = this.gesture.orbit;
     }
     const repeat = activate && this.gesture && !this.gesture.moved && previous && this.focusedNode === previous.id &&
@@ -1243,6 +1313,9 @@ export class NoteGraph {
     const angles = {ArrowLeft: [-0.15, 0], ArrowRight: [0.15, 0], ArrowUp: [0, 0.15], ArrowDown: [0, -0.15]};
     if (!Object.hasOwn(angles, event.key)) return;
     event.preventDefault();
+    this.flyAnim = null;
+    this.centeredFocus = false;
+    this.stopRotation();
     this.autoFit = false;
     if (this.mode === "3d") this.orbit(...angles[event.key]);
     else {
@@ -1254,6 +1327,8 @@ export class NoteGraph {
   }
 
   zoom(factor, pointer) {
+    this.flyAnim = null;
+    this.centeredFocus = false;
     const next = Math.max(this.fitScale * MIN_RELATIVE_ZOOM, Math.min(this.fitScale * MAX_RELATIVE_ZOOM, this.scale * factor));
     const rect = this.canvas.getBoundingClientRect();
     const ratio = next / this.scale;
@@ -1275,6 +1350,7 @@ export class NoteGraph {
 
   fit() {
     this.autoFit = true;
+    this.centeredFocus = false;
     this.flyAnim = null;
     this.pan = [0, 0];
     this.scale = 1;

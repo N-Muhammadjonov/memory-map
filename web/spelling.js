@@ -146,6 +146,7 @@ export class LocalSpelling {
     this.cache = new Map();
     this.marks = [];
     this.completions = new Set();
+    this.undoGeneration = 0;
     this.nativeHighlights = Boolean(globalThis.CSS?.highlights && globalThis.Highlight);
     if (!this.nativeHighlights) {
       this.overlay = document.createElement("div");
@@ -182,8 +183,10 @@ export class LocalSpelling {
     });
     document.addEventListener("pointerdown", event => {
       if (!this.menu.contains(event.target)) this.closeMenu();
+      if (!this.undoButton.contains(event.target) && !this.menu.contains(event.target)) this.dismissUndo();
     }, true);
     document.addEventListener("keydown", event => {
+      if (event.key === "Escape") this.dismissUndo();
       if (event.key !== "Escape" || !this.choice) return;
       const returnFocus = this.menu.contains(document.activeElement);
       this.closeMenu();
@@ -203,8 +206,16 @@ export class LocalSpelling {
     for (const element of [doc.parentElement, document.getElementById("reading-panel"), document.getElementById("workspace")]) {
       if (element) observer.observe(element, {attributes: true, attributeFilter: ["hidden"]});
     }
+    // The correction action belongs to the edit that completed the word, not
+    // to subsequent typing. beforeinput hides it before the next character is
+    // painted; input also covers browsers and editors without beforeinput.
+    doc.addEventListener("beforeinput", event => {
+      if (event.target === doc) this.dismissUndo();
+    }, true);
     doc.addEventListener("input", event => {
-      if (event.target !== doc || event.isComposing) return;
+      if (event.target !== doc) return;
+      this.dismissUndo();
+      if (event.isComposing) return;
       this.rememberCaret();
       this.schedule();
       if (event.inputType === "insertText" && (event.data === " " || event.data === "\u00a0")) {
@@ -213,6 +224,7 @@ export class LocalSpelling {
     });
     doc.addEventListener("compositionstart", event => {
       if (event.target !== doc) return;
+      this.dismissUndo();
       this.composing = true;
       this.schedule();
     });
@@ -244,14 +256,22 @@ export class LocalSpelling {
       ? selection.getRangeAt(0).cloneRange() : null;
   }
 
+  dismissUndo() {
+    // Invalidate pending asynchronous notifications as well as the visible one.
+    this.undoGeneration++;
+    this.undo = null;
+    this.undoButton.hidden = true;
+  }
+
   setEnabled(on) {
     this.enabled = Boolean(on);
+    if (!this.enabled) this.dismissUndo();
     this.schedule();
   }
 
   setLanguage(language) {
     this.language = language;
-    this.undo = null;
+    this.dismissUndo();
     for (const controller of this.completions) controller.abort();
     this.marks = [];
     this.paint();
@@ -292,13 +312,17 @@ export class LocalSpelling {
     const delimiter = this.caret.cloneRange();
     delimiter.setStart(entry.range.endContainer, entry.range.endOffset);
     const textAfter = delimiter.toString().replaceAll("\u00a0", " ");
+    const generation = this.undoGeneration;
     const controller = new AbortController();
     this.completions.add(controller);
     try {
       const {correction} = await this.request({action: "complete", word: entry.word}, controller.signal);
       if (controller.signal.aborted || this.composing || !correction || !this.isCurrent(entry) ||
           textAfterWord(scope, entry.range, textAfter.length) !== textAfter) return;
-      this.undo = {entry: replaceWord(entry, matchCase(entry.source, correction), false), original: entry.source};
+      const corrected = replaceWord(entry, matchCase(entry.source, correction), false);
+      // A slow dictionary response may safely correct the previous token, but
+      // must not resurrect its Undo after the user has continued editing.
+      if (generation === this.undoGeneration) this.undo = {entry: corrected, original: entry.source};
       this.commit();
       this.schedule();
     } catch { /* A missed completion can still be corrected from the spelling menu. */ }
@@ -399,7 +423,7 @@ export class LocalSpelling {
 
   undoCorrection() {
     const edit = this.undo;
-    this.undo = null;
+    this.dismissUndo();
     if (edit && this.isCurrent(edit.entry)) {
       this.doc.focus({preventScroll: true});
       replaceWord(edit.entry, edit.original, false);

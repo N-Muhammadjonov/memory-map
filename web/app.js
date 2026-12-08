@@ -4,14 +4,14 @@ import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
 import {localDateTime, reminderCalendarFile, utcReminder, dateKey, monthDays, calendarEntries, buildRoadmaps} from "./work-planning.js";
-import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-relationships1";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-motion1";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
 import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js?v=53-editor3";
 import {folderPacket, folderTree, droppedFolders, sortSidebarNotes, canReorderSidebarNote} from "./folder.js?v=54-sidebar1";
-import {LocalSpelling} from "./spelling.js";
+import {LocalSpelling} from "./spelling.js?v=54-motion1";
 import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw1";
 import {renderProperties} from "./properties.js";
 import {NotionEditor} from "./notion-editor.js?v=54-sidebar1";
@@ -87,6 +87,7 @@ const graph = new NoteGraph(
   (id, position) => void run(() => moveGraphItem(id, position)),
   zoom => { $("graph-zoom").textContent = Math.round(zoom * 100) + "%"; },
   inspectGraphItem,
+  living => $("living-toggle").setAttribute("aria-pressed", String(living)),
 );
 
 function syncGraphChrome() {
