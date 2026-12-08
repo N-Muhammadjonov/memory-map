@@ -107,7 +107,7 @@ def verify(browser):
     page.wait_for_timeout(90)
     # Direct search/list selection interrupts a living view and starts one flight.
     page.evaluate('window.before=snapshot();g.orbitMomentum=[.07,.05];g.focusNode("n6")')
-    assert page.evaluate('!g.living && g.orbitMomentum.every(x=>x===0) && livingChanges.at(-1)===false')
+    assert page.evaluate('g.living && g.orbitMomentum.every(x=>x===0) && livingChanges.at(-1)===true')
     page.wait_for_timeout(160)
     assert page.evaluate('g.flyAnim!==null && delta(before,snapshot())>0.01')
     page.wait_for_function('g.flyAnim===null')
@@ -120,7 +120,8 @@ def verify(browser):
     page.evaluate("g.canvas.style.width='790px';g.resize();g.setViewportInsets(60,115)")
     assert page.evaluate('centerError()<.001 && orthoError()<1e-9')
     # Native pointer hit, not just a direct method call.
-    page.evaluate('g.focusNode("");g.fit();g.draw();g.toggleLiving()')
+    page.evaluate('g.focusNode("");g.fit();g.draw();window.resumed=snapshot()')
+    page.wait_for_function('g.living && delta(resumed,snapshot())>.005')
     page.wait_for_timeout(90)
     x,y,ident = page.evaluate('''()=>{g.draw();const rect=g.canvas.getBoundingClientRect();const p=g.projected.find(p=>p.x>30&&p.x<g.width-30&&p.y>30&&p.y<g.height-30&&g.hit({clientX:p.x+rect.left,clientY:p.y+rect.top})?.id===p.id);return [p.x+rect.left,p.y+rect.top,p.id]}''')
     page.mouse.move(x,y)
@@ -155,14 +156,29 @@ def verify(browser):
     page.mouse.down();page.wait_for_timeout(150)
     assert page.evaluate('g.living && delta(paused,snapshot())<1e-9')
     page.mouse.up()
-    # Selection really switches off rotation; unlike hover, it stays off.
+    # Selection pauses rotation until the inspector is closed.
     print('Graph: temporary hover, leave, overlay, explicit off and selection PASS',flush=True)
     page.wait_for_function('(id)=>g.focusedNode===id && g.flyAnim===null',arg=ident)
-    assert page.evaluate('!g.living && centerError()<.001')
+    assert page.evaluate('g.living && centerError()<.001')
     page.mouse.move(5,5)
     page.evaluate('window.settled=snapshot()')
     page.wait_for_timeout(800)
     assert page.evaluate('delta(settled,snapshot())<1e-9')
+    # Closing the inspector uses this exact focus-clear method. Resume only when enabled.
+    page.evaluate('g.focusNode("");g.fit();window.resumed=snapshot()')
+    page.wait_for_function('g.living && delta(resumed,snapshot())>.005')
+    page.evaluate('g.focusNode("n0");g.toggleLiving()')
+    page.wait_for_function('g.flyAnim===null')
+    page.evaluate('g.focusNode("");g.fit();window.paused=snapshot()')
+    page.wait_for_timeout(250)
+    assert page.evaluate('!g.living && delta(paused,snapshot())<1e-9')
+    page.evaluate('g.focusNode("n0");g.toggleLiving()')
+    page.wait_for_function('g.flyAnim===null')
+    page.evaluate('window.paused=snapshot()')
+    page.wait_for_timeout(250)
+    assert page.evaluate('g.living && delta(paused,snapshot())<1e-9')
+    page.evaluate('g.focusNode("");window.resumed=snapshot()')
+    page.wait_for_function('delta(resumed,snapshot())>.005')
     # A second selection interrupts the first flight; 2D must not rotate.
     page.evaluate('g.focusNode("n1");g.focusNode("n2")')
     page.wait_for_function('g.flyAnim===null')
@@ -172,7 +188,7 @@ def verify(browser):
     assert page.evaluate('centerError()<.001 && before.basis.every((x,i)=>Math.abs(x-g.basis.flat()[i])<1e-10)')
     # Reduced motion jumps directly to the final, stopped camera state.
     page.evaluate('g.setMode("3d");g.reducedMotion=true;g.focusNode("n4")')
-    assert page.evaluate('!g.flyAnim && !g.living && centerError()<.001 && orthoError()<1e-9')
+    assert page.evaluate('!g.flyAnim && g.living && centerError()<.001 && orthoError()<1e-9')
     # Drag orbit is still usable, but has no tail spin while a node is selected.
     page.evaluate('g.reducedMotion=false;window.before=snapshot()')
     rect=page.locator('#canvas').bounding_box();sx=rect['x']+20;sy=rect['y']+20
@@ -180,6 +196,15 @@ def verify(browser):
     page.evaluate('window.settled=snapshot()')
     page.wait_for_timeout(500)
     assert page.evaluate('delta(before,settled)>.01 && delta(settled,snapshot())<1e-9')
+    # Check the real canvas draw calls above the former edge cap.
+    page.evaluate('''()=>{g.focusNode("");if(g.living)g.toggleLiving();g.flow=true;const nodes=Array.from({length:24},(_,i)=>({id:'p'+i,title:'P'+i,group:'g'+i%3,kind:'note'}));const edges=[];for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++)edges.push([nodes[i].id,nodes[j].id]);g.setData(nodes,edges,null,['g0','g1','g2']);g.fit();cancelAnimationFrame(g.frame);g.frame=0;g.alpha=0;const ctx=g.context,arc=ctx.arc;window.particles=(time)=>{const list=[];ctx.arc=function(x,y,r,...rest){if(r===1.1||r===1.65)list.push([x,y]);return arc.call(this,x,y,r,...rest)};try{g.draw(time)}finally{ctx.arc=arc}return list};}''')
+    assert page.evaluate('particles(0).length===276 && g.links.length===276')
+    assert page.evaluate('''()=>{const t=4300/1.2/4;const p0=particles(0),p1=particles(t);const a=g.projected.find(p=>p.id===g.links[0][0].id),b=g.projected.find(p=>p.id===g.links[0][1].id);return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25,p1[0][1]-p0[0][1]-(b.y-a.y)*.25)<1e-6}''')
+    page.evaluate('g.focusNode("p0");cancelAnimationFrame(g.frame);g.frame=0')
+    assert page.evaluate('particles(100).length===276')
+    page.evaluate('g.flow=false')
+    assert page.evaluate('particles(100).length===0')
+    print('Graph: 276/276 link particles, exact 20% speed increase, focus and flow-off PASS',flush=True)
     assert not errors, errors
     print('Graph: real click, finite rotation/zoom, no drift, recenter, interruption, 2D, reduced motion and manual orbit PASS')
     page.close()

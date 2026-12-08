@@ -695,6 +695,8 @@ export class NoteGraph {
       this.focusedNode = null;
       this.flyAnim = null;
       this.centeredFocus = false;
+      this.orbitMomentum = [0, 0];
+      this.pointAt(null);
       this.startLoop();
       return null;
     }
@@ -703,7 +705,8 @@ export class NoteGraph {
       nodes.find(p => p.title.toLowerCase() === q) ||
       nodes.find(p => p.title.toLowerCase().includes(q));
     if (!match) return null;
-    this.stopRotation();
+    // Selection pauses the orbit, but never changes the Auto-rotate preference.
+    this.orbitMomentum = [0, 0];
     this.flyAnim = null;
     this.focusedNode = match.id;
     if (this.pathNodes) this.clearPath();
@@ -864,7 +867,7 @@ export class NoteGraph {
     }
 
     if (alphaOverride === null) {
-      const floor = this.living ? 0.003 : 0;
+      const floor = this.living && !this.focusedNode ? 0.003 : 0;
       this.alpha = Math.max(floor, this.alpha * 0.94);
     }
   }
@@ -894,7 +897,7 @@ export class NoteGraph {
       this.orbitMomentum = this.orbitMomentum.map(angle => angle * Math.pow(.80, step));
     }
 
-    if (this.living && this.points.length && !interacting && !momentum && this.mode === "3d") {
+    if (this.living && !this.focusedNode && this.points.length && !interacting && !momentum && this.mode === "3d") {
       const step = dt / 16.67;
       this.orbit(.00145 * step, .00022 * Math.sin(now * .00028) * step);
     }
@@ -975,7 +978,7 @@ export class NoteGraph {
     ctx.fill(this.field.dots);
   }
 
-  draw(now = 0) {
+  draw(now = performance.now()) {
     const {context: ctx, width, height, ratio} = this;
     if (width <= 0 || height <= 0) return;
 
@@ -1040,8 +1043,9 @@ export class NoteGraph {
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
       ctx.stroke();
-      if (spatial && this.flow && (activeEdge || index % Math.max(1, Math.ceil(this.links.length / 72)) === 0)) {
-        const phase = (now / 4300 + index * .618) % 1;
+      // One phase-staggered particle per rendered edge, at 120% of the former speed.
+      if (spatial && this.flow) {
+        const phase = (now * 1.2 / 4300 + index * .618) % 1;
         ctx.beginPath();
         ctx.arc(from.x + (to.x - from.x) * phase, from.y + (to.y - from.y) * phase, activeEdge ? 1.65 : 1.1, 0, TAU);
         ctx.globalAlpha = activeEdge ? .85 : isHoverActive ? .16 : .48;
@@ -1261,10 +1265,10 @@ export class NoteGraph {
     const repeat = activate && this.gesture && !this.gesture.moved && previous && this.focusedNode === previous.id &&
       now - previous.time <= 600 && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 14;
     if (repeat) {
-      this.stopRotation();
+      this.orbitMomentum = [0, 0];
       this.onOpen(previous.id);
     } else if (point && this.gesture && !this.gesture.moved && point.id === this.gesture.node?.id) {
-      this.stopRotation();
+      this.orbitMomentum = [0, 0];
       if (this.onInspect && this.focusedNode !== point.id) {
         this.lastTap = {id: point.id, x: event.clientX, y: event.clientY, time: now};
         this.onInspect(point.id);
@@ -1334,7 +1338,7 @@ export class NoteGraph {
     event.preventDefault();
     this.flyAnim = null;
     this.centeredFocus = false;
-    this.stopRotation();
+    this.orbitMomentum = [0, 0];
     this.autoFit = false;
     if (this.mode === "3d") this.orbit(...angles[event.key]);
     else {
