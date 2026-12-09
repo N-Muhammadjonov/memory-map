@@ -1045,7 +1045,7 @@ export class NoteGraph {
       ctx.stroke();
       // One phase-staggered particle per rendered edge, at 120% of the former speed.
       if (spatial && this.flow) {
-        const phase = (now * 1.2 / 4300 + index * .618) % 1;
+        const phase = (now * 1.08 / 4300 + index * .618) % 1;
         ctx.beginPath();
         ctx.arc(from.x + (to.x - from.x) * phase, from.y + (to.y - from.y) * phase, activeEdge ? 1.65 : 1.1, 0, TAU);
         ctx.globalAlpha = activeEdge ? .85 : isHoverActive ? .16 : .48;

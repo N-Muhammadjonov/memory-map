@@ -199,12 +199,12 @@ def verify(browser):
     # Check the real canvas draw calls above the former edge cap.
     page.evaluate('''()=>{g.focusNode("");if(g.living)g.toggleLiving();g.flow=true;const nodes=Array.from({length:24},(_,i)=>({id:'p'+i,title:'P'+i,group:'g'+i%3,kind:'note'}));const edges=[];for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++)edges.push([nodes[i].id,nodes[j].id]);g.setData(nodes,edges,null,['g0','g1','g2']);g.fit();cancelAnimationFrame(g.frame);g.frame=0;g.alpha=0;const ctx=g.context,arc=ctx.arc;window.particles=(time)=>{const list=[];ctx.arc=function(x,y,r,...rest){if(r===1.1||r===1.65)list.push([x,y]);return arc.call(this,x,y,r,...rest)};try{g.draw(time)}finally{ctx.arc=arc}return list};}''')
     assert page.evaluate('particles(0).length===276 && g.links.length===276')
-    assert page.evaluate('''()=>{const t=4300/1.2/4;const p0=particles(0),p1=particles(t);const a=g.projected.find(p=>p.id===g.links[0][0].id),b=g.projected.find(p=>p.id===g.links[0][1].id);return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25,p1[0][1]-p0[0][1]-(b.y-a.y)*.25)<1e-6}''')
+    assert page.evaluate('''()=>{const t=4300/1.08/4;const p0=particles(0),p1=particles(t);const a=g.projected.find(p=>p.id===g.links[0][0].id),b=g.projected.find(p=>p.id===g.links[0][1].id);return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25,p1[0][1]-p0[0][1]-(b.y-a.y)*.25)<1e-6}''')
     page.evaluate('g.focusNode("p0");cancelAnimationFrame(g.frame);g.frame=0')
     assert page.evaluate('particles(100).length===276')
     page.evaluate('g.flow=false')
     assert page.evaluate('particles(100).length===0')
-    print('Graph: 276/276 link particles, exact 20% speed increase, focus and flow-off PASS',flush=True)
+    print('Graph: 276/276 link particles, exact tuned flow speed (10% slower than prior), focus and flow-off PASS',flush=True)
     assert not errors, errors
     print('Graph: real click, finite rotation/zoom, no drift, recenter, interruption, 2D, reduced motion and manual orbit PASS')
     page.close()
