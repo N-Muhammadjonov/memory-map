@@ -2738,3 +2738,29 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 .notes .sidebar-note-row[data-drop="after"] { box-shadow:0 2px 0 var(--accent); }
 .notes .sidebar-note-row.is-reordering { opacity:.6; }
 @media (any-pointer:coarse) { .notes .sidebar-note-pin { min-height:36px; flex-basis:36px; width:36px; } }
+
+/* V54 maintenance: reserve real space for overlay scrollbars (including macOS).
+   A stable gutter alone does not reserve space in WebKit overlay mode. */
+.library .library-scroll { padding-inline-end:18px; box-sizing:border-box; }
+.library-scroll :is(.notes-pane,.notes,.folder-children,.sidebar-note-row) { min-inline-size:0; max-inline-size:100%; }
+.library-scroll .folder-branch summary { padding-inline-end:36px; }
+.library-scroll .notes .folder-menu-button { inset-inline-end:2px; inset-inline-start:auto; }
+.library-scroll .notes .sidebar-note-pin { flex-shrink:0; }
+
+/* Separate the fixed editing chrome, progress bar and independently scrolling note.
+   This also prevents positioned editor children from painting over the ribbon. */
+@media screen {
+  #reading-panel:not([hidden]), .stage.is-split #reading-panel { display:flex !important; flex-direction:column; min-block-size:0; min-inline-size:0; overflow:hidden; }
+  #reading-panel > .note-bar { flex:0 0 auto; min-block-size:0; max-block-size: min(65%, calc(100% - 84px)); overflow:auto; overscroll-behavior:contain; position:relative; z-index:10; background:var(--bg); }
+  #reading-panel > .reading-progress { flex:0 0 2px; position:relative; z-index:9; }
+  #reading-panel > .note-page { flex:1 1 0; min-block-size:0; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; position:relative; isolation:isolate; z-index:0; }
+  #note-ribbon .note-ribbon-band { display:flow-root; }
+  #note-ribbon .ribbon-tool-group { flex-shrink:0; }
+  #note-ribbon .material-popover { position:fixed; inset:auto; z-index:95; box-sizing:border-box; max-inline-size:calc(100vw - 16px); }
+}
+
+/* Keep checklist text in normal block flow instead of an editable flex row.
+   Checkbox geometry is independent of the caret and multiline task text. */
+.notion-doc li.n-todo { display:block; position:relative; padding-inline-start:25px; min-block-size:1.68em; }
+.notion-doc li.n-todo > input[type="checkbox"] { position:absolute; inset-inline-start:0; inset-block-start:.30em; margin:0; transform:none; }
+.notion-doc li.n-todo > span { display:block; min-inline-size:0; min-block-size:1.45em; overflow-wrap:anywhere; }

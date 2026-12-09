@@ -404,8 +404,8 @@ function listToMarkdown(list, depth = 0) {
     own.querySelectorAll(":scope > ul, :scope > ol").forEach(nested => nested.remove());
     const cb = own.querySelector('input[type="checkbox"]');
     if (cb) {
-      const span = own.querySelector(":scope > span") || own;
-      lines.push(`${pad}- [${cb.checked ? "x" : " "}] ${inlineDomToMd(span).trim()}`);
+      // Preserve any inline text left beside the span by older editor versions.
+      lines.push(`${pad}- [${cb.checked ? "x" : " "}] ${inlineDomToMd(own).trim()}`);
     } else {
       const text = inlineDomToMd(own).trim();
       if (text || !li.querySelector(":scope > ul, :scope > ol")) {
@@ -947,6 +947,12 @@ export class NotionEditor {
     this.setupBlockGutter();
     this.setupBubbleBar();
 
+    this.doc.addEventListener("beforeinput", e => {
+      if (e.target === this.doc && !e.isComposing && !this.composing) this.normalizeTodoCaret();
+    });
+    this.doc.addEventListener("mousedown", e => {
+      if (!this.readOnly && e.button === 0 && e.target.closest('li.n-todo > input[type="checkbox"]')) e.preventDefault();
+    });
     this.doc.addEventListener("input", e => {
       if (this.readOnly || e.isComposing || e.target.closest(".n-mind-slot, .n-inline-module")) return;
       if (e.target.closest(".n-flashcard")) { this.syncFlashcard(e.target.closest(".n-flashcard")); this.emit(); return; }
@@ -1010,6 +1016,7 @@ export class NotionEditor {
     // Clean paste: plain text in code blocks; auto-link bare URLs in normal text
     this.doc.addEventListener("paste", e => {
       if (this.readOnly || e.target.closest(".n-mind-slot")) return;
+      this.normalizeTodoCaret();
       const text = e.clipboardData?.getData("text/plain");
       if (text == null) return;
       const sel = window.getSelection();
@@ -1070,7 +1077,18 @@ export class NotionEditor {
       }
       const cb = e.target.closest('li.n-todo input[type="checkbox"]');
       if (cb) {
-        cb.closest("li")?.classList.toggle("is-done", cb.checked);
+        const item = cb.closest("li.n-todo");
+        if (this.readOnly) { cb.checked = item.classList.contains("is-done"); return; }
+        item.classList.toggle("is-done", cb.checked);
+        // A mouse click toggles the checkbox, but the edit cursor belongs to
+        // its task text. Keyboard activation retains normal checkbox focus.
+        if (e.detail > 0) {
+          const body = item.querySelector(":scope > span");
+          this.doc.focus({preventScroll:true});
+          const selection = window.getSelection();
+          if (body && (!selection?.isCollapsed || !body.contains(selection.anchorNode))) this.placeCaretAtEnd(body);
+          this.syncEmptyCaret();
+        }
         this.emit();
         return;
       }
@@ -1432,16 +1450,37 @@ export class NotionEditor {
     };
     renderPresets();
     const closeMenus = except => menus.forEach(menu => { if (menu !== except) menu.open = false; });
-    for (const menu of menus) {
-      menu.querySelector("summary").addEventListener("click", () => closeMenus(menu));
-      menu.addEventListener("toggle", () => {
-        if (!menu.open) return;
-        const panel = menu.querySelector(".material-popover");
+    const positionMenu = menu => {
+      if (!menu.open) return;
+      const panel = menu.querySelector(".material-popover");
+      const summary = menu.querySelector("summary");
+      if (!panel || !summary) return;
+      if (!menu.closest("#note-ribbon")) {
         panel.style.removeProperty("inset-inline-start");
         const overflow = panel.getBoundingClientRect().right + 8 - window.innerWidth;
         if (overflow > 0) panel.style.insetInlineStart = `-${overflow}px`;
-      });
+        return;
+      }
+      // The ribbon may scroll in a short window. Float its menus in viewport
+      // coordinates so that no row or menu is clipped behind the note surface.
+      const anchor = summary.getBoundingClientRect();
+      Object.assign(panel.style, {left:"8px", right:"auto", top:"0px", bottom:"auto", maxHeight:"min(320px, 60dvh)"});
+      const width = panel.getBoundingClientRect().width;
+      const height = panel.getBoundingClientRect().height;
+      const below = innerHeight - anchor.bottom - 12, above = anchor.top - 12;
+      const useAbove = below < height && above > below;
+      const space = Math.max(32, Math.min(320, useAbove ? above : below));
+      panel.style.maxHeight = `${space}px`;
+      const visibleHeight = Math.min(height, space);
+      panel.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - width - 8))}px`;
+      panel.style.top = `${Math.max(8, Math.min(innerHeight - visibleHeight - 8, useAbove ? anchor.top - visibleHeight - 6 : anchor.bottom + 6))}px`;
+    };
+    for (const menu of menus) {
+      menu.querySelector("summary").addEventListener("click", () => closeMenus(menu));
+      menu.addEventListener("toggle", () => positionMenu(menu));
     }
+    document.querySelector("#reading-panel > .note-bar")?.addEventListener("scroll", () => closeMenus());
+    window.addEventListener("resize", () => menus.forEach(positionMenu));
     document.addEventListener("pointerdown", event => {
       closeMenus(event.target.closest(".material-menu"));
     });
@@ -2334,6 +2373,7 @@ export class NotionEditor {
     this.lastHighlightSpace = null;
     this.resetFontRange?.();
     this.doc.innerHTML = markdownToDocHtml(markdown);
+    for (const checkbox of this.doc.querySelectorAll('.n-todo > input[type="checkbox"]')) checkbox.disabled = readOnly;
     for (const block of this.doc.querySelectorAll(":scope > [data-mm-paragraph]")) applyNoteLayout(block, readNoteLayout(block.dataset.mmParagraph));
     this.syncFontSize?.();
     this.hydrateImages();
@@ -2586,6 +2626,30 @@ export class NotionEditor {
     }
   }
 
+  // WebKit can place the native selection on the LI/UL boundary beside a
+  // non-editable checkbox. Redirect it into the real text span before editing.
+  normalizeTodoCaret(selection = window.getSelection()) {
+    if (this.readOnly || this.composing || document.activeElement !== this.doc || !selection?.isCollapsed || !selection.rangeCount) return false;
+    const anchor = selection.anchorNode;
+    const element = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
+    if (!element || !this.doc.contains(element)) return false;
+    let item = element.closest("li.n-todo"), atEnd = false;
+    if (element.matches("ul.n-todo-list")) {
+      const next = element.childNodes[selection.anchorOffset];
+      item = next?.nodeType === Node.ELEMENT_NODE && next.matches("li.n-todo") ? next : element.lastElementChild;
+      atEnd = item !== next;
+    }
+    if (!item?.matches("li.n-todo")) return false;
+    const body = item.querySelector(":scope > span");
+    if (!body || body.contains(anchor)) return false;
+    // Leave nested ordinary lists and other editable descendants alone.
+    if (element !== item && !element.matches("ul.n-todo-list,input[type='checkbox']") && element.closest("ul,ol") !== item.parentElement) return false;
+    if (anchor === item) atEnd = selection.anchorOffset > [...item.childNodes].indexOf(body);
+    if (atEnd) this.placeCaretAtEnd(body);
+    else this.placeCaretAtStart(body);
+    return true;
+  }
+
   syncEmptyCaret() {
     if (this.readOnly || this.composing || document.activeElement !== this.doc) {
       this.setEmptyCaret(null);
@@ -2593,6 +2657,7 @@ export class NotionEditor {
     }
     const selection = window.getSelection();
     if (!selection?.isCollapsed) { this.setEmptyCaret(null); return; }
+    this.normalizeTodoCaret(selection);
     const block = closestBlock(selection.anchorNode, this.doc);
     const anchor = selection.anchorNode;
     const li = (anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor)?.closest("li");
@@ -2604,7 +2669,6 @@ export class NotionEditor {
     const task = li?.classList.contains("n-todo") ? li.querySelector(":scope > span") : null;
     const target = task || element.closest("p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,summary,.n-toggle-inner,.n-code code") || (block?.matches("p,li,h1,h2,h3,h4,h5,h6,blockquote") ? block : null);
     const empty = target && this.doc.contains(target) && !target.textContent.replaceAll(CARET_PLACEHOLDER, "") && !target.querySelector("img,svg,video,canvas,[contenteditable='false']");
-    if (empty && task && !task.contains(anchor)) this.placeCaretAtStart(task);
     this.setEmptyCaret(empty ? target : null);
   }
 
@@ -2697,6 +2761,7 @@ export class NotionEditor {
   }
 
   placeCaretAtStart(el) {
+    if (el?.matches("ul.n-todo-list")) el = el.querySelector(":scope > li.n-todo") || el;
     if (el?.matches("li.n-todo")) el = el.querySelector(":scope > span") || el;
     const r = document.createRange();
     r.selectNodeContents(el);
@@ -2707,6 +2772,7 @@ export class NotionEditor {
   }
 
   placeCaretAtEnd(el) {
+    if (el?.matches("ul.n-todo-list")) el = [...el.children].findLast(child => child.matches("li.n-todo")) || el;
     if (el?.matches("li.n-todo")) el = el.querySelector(":scope > span") || el;
     const r = document.createRange();
     r.selectNodeContents(el);
@@ -2778,6 +2844,7 @@ export class NotionEditor {
     }
 
     const sel = window.getSelection();
+    this.normalizeTodoCaret(sel);
     this.replaceSymbolShortcut(e, sel);
     const anchorNode = sel?.anchorNode;
     const anchorEl = anchorNode?.nodeType === Node.TEXT_NODE ? anchorNode.parentElement : anchorNode;

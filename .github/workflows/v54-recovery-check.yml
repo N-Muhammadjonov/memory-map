@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: v54-recovery-native-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -35,3 +35,28 @@ jobs:
       recovered_runtime: true
       upload_artifacts: true
     secrets: inherit
+
+  refresh-existing-preview:
+    # This explicitly authorized maintenance refresh does not create another
+    # version or release. Keep the published preview intact until all builds pass.
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'V54 UI maintenance:')
+    needs: [native-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_OLD_SHA: 48cc61e85b905b35d78e256828e5748155a181c2
+      EXPECTED_RELEASE_ID: '474815644'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MemoryMap-*
+          path: preview-build
+      - run: python scripts/refresh_v54_preview.py preview-build

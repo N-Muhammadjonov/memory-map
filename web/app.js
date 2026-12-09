@@ -19,7 +19,7 @@ import {folderPacket, folderTree, droppedFolders, sortSidebarNotes, canReorderSi
 import {LocalSpelling} from "./spelling.js?v=54-motion1";
 import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw2";
 import {renderProperties} from "./properties.js";
-import {NotionEditor} from "./notion-editor.js?v=54-sidebar1";
+import {NotionEditor} from "./notion-editor.js?v=54-ui-maintenance1";
 import {DatabaseView, noteFields, STATUS_LIST, PRIORITY_LIST} from "./database-view.js";
 import {CommandPalette} from "./command-palette.js";
 import {StudyMode, extractCardsFromMarkdown} from "./study-mode.js?v=53-inline1";
