@@ -209,6 +209,9 @@ jobs:
           script: >-
             gradle -p android :app:connectedDebugAndroidTest ||
             { adb logcat -d -s python.stderr:V python.stdout:V TestRunner:V; exit 1; }
+      - name: Verify Android release variant without publishing
+        if: inputs.recovered_runtime || github.event_name != 'push' || !inputs.upload_artifacts || (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v'))
+        run: gradle -p android :app:assembleRelease
       - name: Save recovered-runtime Android QA package
         if: inputs.recovered_runtime && inputs.upload_artifacts
         run: |
@@ -221,9 +224,6 @@ jobs:
           path: out/MemoryMap-android-QA.apk
           if-no-files-found: error
           retention-days: 7
-      - name: Verify Android release variant without publishing
-        if: github.event_name != 'push' || !inputs.upload_artifacts
-        run: gradle -p android :app:assembleRelease
       - name: Sign Android distributive
         if: inputs.upload_artifacts && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:

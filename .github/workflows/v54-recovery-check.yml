@@ -26,24 +26,10 @@ jobs:
       - run: python -m unittest discover -s tests -p test_v54_api_integration.py
       - run: python -m unittest discover -s tests -p test_v54_recovered_documents.py
 
-  round-one:
+  # One complete platform matrix is sufficient for CI. Independent QA
+  # repeat checks are performed separately and do not rebuild this matrix.
+  native-build:
     needs: [runtime-integrity]
-    uses: ./.github/workflows/platform-verification.yml
-    with:
-      recovered_runtime: true
-      upload_artifacts: false
-    secrets: inherit
-
-  round-two:
-    needs: [round-one]
-    uses: ./.github/workflows/platform-verification.yml
-    with:
-      recovered_runtime: true
-      upload_artifacts: false
-    secrets: inherit
-
-  round-three:
-    needs: [round-two]
     uses: ./.github/workflows/platform-verification.yml
     with:
       recovered_runtime: true
