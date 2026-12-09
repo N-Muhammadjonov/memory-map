@@ -64,8 +64,13 @@ def check_spelling_interactions(page):
 
     make_note(page, "Single letter corrections", "Speling,")
     suffix = 4
+    page.locator('#ribbon-tab-text').click()
     select_chars(page, suffix, suffix + 3)
-    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    bold = page.locator('#ribbon-text [data-note-format="bold"]')
+    expect(bold).to_be_visible()
+    expect(bold).to_be_enabled()
+    bold.click()
+    expect(paragraph.locator("b, strong")).to_have_text("ing")
     page.keyboard.press("End")
     page.wait_for_timeout(250)
     expect(paragraph).to_have_text("Speling,")
@@ -88,8 +93,12 @@ def check_spelling_interactions(page):
     mixed = "Hello world! Salom, bugun spelingg, please. qzxqzxqz "
     make_note(page, "Mixed spelling and formatting", mixed)
     start = mixed.index("spelingg")
+    page.locator('#ribbon-tab-text').click()
     select_chars(page, start, start + len("spelingg"))
-    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    bold = page.locator('#ribbon-text [data-note-format="bold"]')
+    expect(bold).to_be_visible()
+    expect(bold).to_be_enabled()
+    bold.click()
     expect(paragraph.locator("b, strong")).to_have_text("spelingg")
     page.click("#reader-path")
     page.wait_for_function("""() => {
