@@ -86,12 +86,21 @@ jobs:
         run: |
           python -m pip install playwright==1.62.0
           python -m playwright install --with-deps chromium
-          python tests/browser/owner_v40.py
-          python tests/browser/site_v27.py
-          python tests/browser/inline_format_v45.py
-          python tests/browser/workspace_v51.py
-          python tests/browser/sidebar_v54.py
-          python tests/browser/motion_v54.py
+          failures=0
+          for suite in owner_v40 site_v27 inline_format_v45 workspace_v51 sidebar_v54 motion_v54; do
+            echo "::group::Browser regression: $suite"
+            if timeout 300s python "tests/browser/$suite.py"; then
+              echo "PASS: $suite"
+            else
+              echo "::error title=Browser regression failed::$suite"
+              failures=$((failures + 1))
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$failures" -ne 0 ]; then
+            echo "$failures browser regression suite(s) failed; packaging remains blocked."
+            exit 1
+          fi
       - name: Bake public service configuration
         env:
           XOTIRA_STATS_URL: ${{ vars.XOTIRA_STATS_URL }}
