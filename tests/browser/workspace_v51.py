@@ -90,7 +90,12 @@ def check_spelling_interactions(page):
     page.keyboard.type("today")
     expect(paragraph).to_have_text("Spelling, library today")
 
-    mixed = "Hello world! Salom, bugun spelingg, please. qzxqzxqz "
+    # Auto-language mode intentionally does not spell-check an Uzbek clause
+    # or an isolated unknown token without English context. Give the English
+    # misspellings a clearly English clause and retain a separate Uzbek clause.
+    # Both unknown words must still be checked by the actual local dictionary.
+    mixed = "Hello world! Salom, bugun yaxshi. Please check the spelingg and qzxqzxqz. "
+    mixed_request_start = len(spell_requests)
     make_note(page, "Mixed spelling and formatting", mixed)
     start = mixed.index("spelingg")
     page.locator('#ribbon-tab-text').click()
@@ -105,9 +110,24 @@ def check_spelling_interactions(page):
         const words = [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString());
         return words.includes('spelingg') && words.includes('qzxqzxqz');
     }""")
-    allowed = {"salom", "bugun", "spelingg", "qzxqzxqz"}
     marks = spelling_marks(page)
-    assert set(word.lower() for word in marks) <= allowed, (marks, paragraph.inner_html())
+    assert set(word.lower() for word in marks) == {"spelingg", "qzxqzxqz"}, (marks, paragraph.inner_html())
+    uzbek = {"salom", "bugun", "yaxshi"}
+    submitted = {word.lower() for _, body in spell_requests[mixed_request_start:]
+                 for word in body.get("words", [body["word"]] if "word" in body else [])}
+    assert not submitted & uzbek, submitted
+    # Verify the actual language filter, including the original ambiguous case.
+    language_checks = page.evaluate("""async () => {
+        const {acceptsEnglish} = await import('/spelling.js');
+        return [
+            acceptsEnglish('spelingg', 'bugun spelingg', 'auto'),
+            acceptsEnglish('qzxqzxqz', 'qzxqzxqz', 'auto'),
+            acceptsEnglish('spelingg', 'Please check the spelingg and qzxqzxqz', 'auto'),
+            acceptsEnglish('qzxqzxqz', 'Please check the spelingg and qzxqzxqz', 'auto'),
+            acceptsEnglish('salom', 'Please check the salom', 'en')
+        ];
+    }""")
+    assert language_checks == [False, False, True, True, False], language_checks
     with page.expect_response(lambda response: response.url.endswith("/api/spelling") and
                               response.request.post_data_json == {"action": "suggest", "word": "qzxqzxqz"}) as lookup:
         click_spelling_mark(page, "qzxqzxqz")
