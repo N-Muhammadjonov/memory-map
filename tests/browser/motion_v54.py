@@ -196,15 +196,31 @@ def verify(browser):
     page.evaluate('window.settled=snapshot()')
     page.wait_for_timeout(500)
     assert page.evaluate('delta(before,settled)>.01 && delta(settled,snapshot())<1e-9')
-    # Check the real canvas draw calls above the former edge cap.
-    page.evaluate('''()=>{g.focusNode("");if(g.living)g.toggleLiving();g.flow=true;const nodes=Array.from({length:24},(_,i)=>({id:'p'+i,title:'P'+i,group:'g'+i%3,kind:'note'}));const edges=[];for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++)edges.push([nodes[i].id,nodes[j].id]);g.setData(nodes,edges,null,['g0','g1','g2']);g.fit();cancelAnimationFrame(g.frame);g.frame=0;g.alpha=0;const ctx=g.context,arc=ctx.arc;window.particles=(time)=>{const list=[];ctx.arc=function(x,y,r,...rest){if(r===1.1||r===1.65)list.push([x,y]);return arc.call(this,x,y,r,...rest)};try{g.draw(time)}finally{ctx.arc=arc}return list};}''')
-    assert page.evaluate('''()=>{const period=4300/1.026,seen=new Set();for(let batch=0;batch<14;batch++){const dots=particles((batch+.25)*period),ids=g.links.map((_,i)=>i).filter(i=>Math.floor(g.flowRanks[i]/20)===batch);if(dots.length!==ids.length||dots.length!==(batch===13?16:20))return false;for(let k=0;k<ids.length;k++){const i=ids[k];if(seen.has(i))return false;seen.add(i);const [a,b]=g.links[i].map(n=>g.projected.find(p=>p.id===n.id));if(Math.hypot(dots[k][0]-a.x-(b.x-a.x)*.25,dots[k][1]-a.y-(b.y-a.y)*.25)>1e-6)return false;}}return seen.size===276 && g.links.length===276}''')
-    assert page.evaluate('''()=>{const period=4300/1.026,t=.2*period,p0=particles(t),p1=particles(t+4300/1.08*.25),i=g.flowRanks.findIndex(r=>r<20),[a,b]=g.links[i].map(n=>g.projected.find(p=>p.id===n.id));return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25*.95,p1[0][1]-p0[0][1]-(b.y-a.y)*.25*.95)<1e-6 && particles(period*14.2).every((p,j)=>Math.hypot(p[0]-p0[j][0],p[1]-p0[j][1])<1e-6)}''')
+    # Measure actual canvas particles across five proportional, balanced batches.
+    page.evaluate('''()=>{g.focusNode("");if(g.living)g.toggleLiving();g.flow=true;
+      window.setupFlow=count=>{const nodes=Array.from({length:46},(_,i)=>({id:'p'+i,title:'P'+i,group:'g'+i%3,kind:'note'}));const edges=[];for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++)edges.push([nodes[i].id,nodes[j].id]);g.setData(nodes,edges.slice(0,count),null,['g0','g1','g2']);g.fit();cancelAnimationFrame(g.frame);g.frame=0;g.alpha=0;};
+      const ctx=g.context,arc=ctx.arc,stroke=ctx.stroke;
+      window.particles=time=>{const list=[];let lines=0;ctx.arc=function(x,y,r,...rest){if(r===1.1||r===1.65)list.push([x,y]);return arc.call(this,x,y,r,...rest)};ctx.stroke=function(...args){lines++;return stroke.apply(this,args)};try{g.draw(time)}finally{ctx.arc=arc;ctx.stroke=stroke}return {list,lines}};
+      window.checkFlow=count=>{setupFlow(count);const period=4300/1.026,batches=Math.min(5,count),seen=new Set(),sizes=[];let maxErr=0;
+        for(let j=0;j<batches;j++){const actual=particles((j+.25)*period),ids=g.links.map((_,i)=>i).filter(i=>Math.floor(g.flowRanks[i]*batches/count)===j);
+          if(actual.list.length!==ids.length||actual.lines<count)throw Error('particle or line count');sizes.push(ids.length);
+          ids.forEach((i,k)=>{if(seen.has(i))throw Error('repeated edge');seen.add(i);const [a,b]=g.links[i].map(l=>g.projected.find(p=>p.id===l.id));const pos=actual.list[k];maxErr=Math.max(maxErr,Math.hypot(pos[0]-a.x-(b.x-a.x)*.25,pos[1]-a.y-(b.y-a.y)*.25));});}
+        const start=particles(period*.2).list,end=particles(period*(batches+.2)).list;
+        if(start.length!==end.length||start.some((p,i)=>Math.hypot(p[0]-end[i][0],p[1]-end[i][1])>1e-6))throw Error('cycle');
+        const later=particles(period*.2+4300/1.08*.25).list,i=g.flowRanks.findIndex(rank=>Math.floor(rank*batches/count)===0),[a,b]=g.links[i].map(l=>g.projected.find(p=>p.id===l.id)),d=[b.x-a.x,b.y-a.y];
+        const ratio=((later[0][0]-start[0][0])*d[0]+(later[0][1]-start[0][1])*d[1])/(d[0]**2+d[1]**2)/.25;
+        return {seen:seen.size,sizes,maxErr,ratio};};}''')
+    for count in (1, 2, 3, 4, 5, 19, 20, 21, 100, 200, 276, 1000):
+        result = page.evaluate('(count)=>checkFlow(count)', count)
+        assert result['seen'] == count and result['maxErr'] < 1e-6, result
+        assert abs(result['ratio']-.95) < 1e-8, result
+        assert len(result['sizes']) == min(5, count), result
+        assert max(result['sizes']) <= (count+4)//5 and max(result['sizes'])-min(result['sizes']) <= 1, result
     page.evaluate('g.focusNode("p0");cancelAnimationFrame(g.frame);g.frame=0')
-    assert page.evaluate('particles(100).length===20')
+    assert page.evaluate('particles(100).list.length===200')
     page.evaluate('g.flow=false')
-    assert page.evaluate('particles(100).length===0')
-    print('Graph: all 276 links across 14 shuffled batches, maximum 20 active, exact 5% slower motion, focus and flow-off PASS',flush=True)
+    assert page.evaluate('particles(100).list.length===0')
+    print('Graph: proportional fifths, all edges covered, exact preserved travel speed, focus and flow-off PASS',flush=True)
     assert not errors, errors
     print('Graph: real click, finite rotation/zoom, no drift, recenter, interruption, 2D, reduced motion and manual orbit PASS')
     page.close()
