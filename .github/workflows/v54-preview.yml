@@ -1,0 +1,30 @@
+name: Publish verified V54 preview
+
+on:
+  push:
+    branches: [release/v54-preview]
+    paths: ['.github/workflows/v54-preview.yml', 'scripts/publish_v54_preview.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: v54-verified-preview-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/release/v54-preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate successful CI and publish its exact artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/publish_v54_preview.py
