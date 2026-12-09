@@ -106,6 +106,10 @@ def main():
                         # Note DOCX/PDF export moved from Settings to the note's View ribbon.
                         # With no open note the actual ribbon controls must be inaccessible,
                         # and the note-specific actions still in Settings must be disabled.
+                        advanced = page.locator('[data-settings-pane="data"] details.mm-data-advanced')
+                        expect(advanced).to_have_count(1)
+                        if advanced.get_attribute("open") is None:
+                            advanced.locator("summary").click()
                         expect(page.locator("#export-note-epub")).to_be_visible()
                         expect(page.locator("#export-note-epub")).to_be_disabled()
                         expect(page.locator("#copy-ai-note")).to_be_disabled()

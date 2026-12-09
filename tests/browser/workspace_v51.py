@@ -175,9 +175,26 @@ def main():
             expect(page.locator('#note-cover-image')).to_have_attribute('src', '/assets/covers/cov-40.webp')
             page.wait_for_function("() => document.querySelector('#note-cover-image').naturalWidth > 0")
             page.locator('#attachment-file').set_input_files({'name': 'example.txt', 'mimeType': 'text/plain', 'buffer': b'V51 attachment'})
-            expect(page.locator('#inline-file-list .note-file-preview')).to_contain_text('V51 attachment')
-            page.locator('.note-file-card .note-file-remove').click()
-            expect(page.locator('#inline-file-list .note-file-card')).to_have_count(0)
+            # V54 attaches text documents at the saved note cursor, not in
+            # the legacy list. Assert actual visible document content.
+            embedded = page.locator('.notion-doc .n-file-slot .note-document-block[data-file-name="example.txt"]')
+            expect(embedded).to_have_count(1, timeout=20000)
+            expect(embedded.locator('.note-document-content')).to_be_visible()
+            expect(embedded.locator('.note-document-content')).to_contain_text('V51 attachment')
+            # Move the same attachment to Trash using the note inspector.
+            page.locator('#ribbon-tab-insert').click()
+            page.locator('#note-attachments').click()
+            remove = page.locator('#files').get_by_role('button', name='Move example.txt to Trash', exact=True)
+            expect(remove).to_be_visible()
+            with page.expect_response(lambda response: response.url.endswith('/api/trash') and
+                                      response.request.method == 'POST') as moved:
+                remove.click()
+            assert moved.value.ok, moved.value.text()
+            expect(embedded).to_have_count(0)
+            expect(remove).to_have_count(0)
+            if page.locator('aside.editor').is_visible():
+                page.locator('#toggle-inspector').click()
+            page.locator('#ribbon-tab-text').click()
             page.click('#open-templates')
             expect(page.locator('#template-grid .template-card')).to_have_count(28)
             page.fill('#template-search', 'Career development plan')
