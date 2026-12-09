@@ -1,0 +1,47 @@
+name: V54 recovered runtime native QA
+
+on:
+  push:
+    branches: [qa/v54-recovered-runtime]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/stage_recovered_v54.py --verify-only
+      - run: python scripts/stage_recovered_v54.py --apply-qa
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_v54_api_integration.py
+      - run: python -m unittest discover -s tests -p test_v54_recovered_documents.py
+
+  round-one:
+    needs: [runtime-integrity]
+    uses: ./.github/workflows/platform-verification.yml
+    with:
+      recovered_runtime: true
+      upload_artifacts: false
+    secrets: inherit
+
+  round-two:
+    needs: [round-one]
+    uses: ./.github/workflows/platform-verification.yml
+    with:
+      recovered_runtime: true
+      upload_artifacts: false
+    secrets: inherit
+
+  round-three:
+    needs: [round-two]
+    uses: ./.github/workflows/platform-verification.yml
+    with:
+      recovered_runtime: true
+      upload_artifacts: true
+    secrets: inherit

@@ -9,6 +9,9 @@ on:
       upload_artifacts:
         type: boolean
         default: false
+      recovered_runtime:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +43,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Stage recovered application runtime (QA only)
+        if: inputs.recovered_runtime
+        run: python scripts/stage_recovered_v54.py --apply-qa
       - uses: actions/setup-node@v4
         if: matrix.name == 'MemoryMap-linux-x64'
         with:
@@ -155,6 +161,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Stage recovered application runtime (QA only)
+        if: inputs.recovered_runtime
+        run: python scripts/stage_recovered_v54.py --apply-qa --android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -186,6 +195,18 @@ jobs:
           script: >-
             gradle -p android :app:connectedDebugAndroidTest ||
             { adb logcat -d -s python.stderr:V python.stdout:V TestRunner:V; exit 1; }
+      - name: Save recovered-runtime Android QA package
+        if: inputs.recovered_runtime && inputs.upload_artifacts
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/MemoryMap-android-QA.apk
+      - uses: actions/upload-artifact@v4
+        if: inputs.recovered_runtime && inputs.upload_artifacts
+        with:
+          name: MemoryMap-android-QA
+          path: out/MemoryMap-android-QA.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify Android release variant without publishing
         if: github.event_name != 'push' || !inputs.upload_artifacts
         run: gradle -p android :app:assembleRelease
