@@ -30,7 +30,7 @@ class NativeWindowTests(unittest.TestCase):
             qt.assert_called_once_with(url, "http://127.0.0.1:5270", None, None, None)
         with patch("native_shell.sys.platform", "win32"), patch("native_shell._run_platform_webview") as native:
             run_window(url)
-            native.assert_called_once_with(url, None, None, None)
+            native.assert_called_once_with(url, None, None, None, None)
 
     def test_close_requires_authenticated_editor_save_confirmation(self):
         with tempfile.TemporaryDirectory() as directory:

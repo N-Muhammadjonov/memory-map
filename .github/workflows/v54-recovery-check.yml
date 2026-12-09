@@ -5,6 +5,10 @@ on:
     branches: [qa/v54-recovered-runtime]
   workflow_dispatch:
 
+concurrency:
+  group: v54-recovery-native-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

@@ -24,6 +24,11 @@ EXPECTED = "8e16c9033da53b7946c91bc4a5f4083e31a14daf9c723ef28e7eb6f0cefa44a1"
 
 
 def verified_modules():
+    # Require the exact current candidate web files before staging bytecode.
+    from check_v54_release_source import WEB
+    for name, expected in WEB.items():
+        assert sha256((ROOT / "web" / name).read_bytes()).hexdigest() == expected, name
+    assert sha256((ROOT / "web/vendor/three-gltf.js").read_bytes()).hexdigest() == "f29d29c471f992f241b6995d2343a8cad07f7d6d3043845392e6b60c75b0d402"
     manifest = json.loads((RECOVERY / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["python"] == "3.12" and manifest["magic"] == "cb0d0d0a"
     assert manifest["archive_sha256"] == EXPECTED
@@ -102,7 +107,7 @@ def stage():
         s = gradle.read_text(encoding="utf-8")
         anchor = 'install("cmudict==1.1.3")'
         assert s.count(anchor) == 1
-        s = s.replace(anchor, anchor + '; install("Pillow==13.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0")')
+        s = s.replace(anchor, anchor + '; install("Pillow==11.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0")')
         gradle.write_text(s, encoding="utf-8")
     print(f"Verified and staged {len(modules)} application modules for isolated native QA")
 
