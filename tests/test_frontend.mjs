@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {test} from "node:test";
+import {graphCanvas, installGraphEnvironment} from "./canvas-fixture.mjs";
 
 const web = new URL("../web/", import.meta.url);
 const read = file => readFile(new URL(file, web), "utf8");
@@ -26,12 +27,9 @@ test("structured view fields use the note and initialize legacy defaults", async
 
 test("graph keeps positions, opens samples on demand, and finds paths beyond the sample", async () => {
   const {NoteGraph} = await load("graph.js");
-  globalThis.window = {devicePixelRatio: 1};
-  globalThis.matchMedia = () => ({matches: true});
-  globalThis.ResizeObserver = class { observe() {} };
-  globalThis.requestAnimationFrame = () => 1;
+  installGraphEnvironment(true);
   const noop = () => {};
-  const graph = new NoteGraph({getContext: () => ({}), addEventListener: noop}, noop, noop, noop);
+  const graph = new NoteGraph(graphCanvas(), noop, noop, noop);
   assert.equal(graph.living, false);
   const nodes = Array.from({length: 1200}, (_, i) => ({id: "n" + i, title: "Note " + i}));
   const edges = [["n0", "n1100"], ["n1100", "n1199"]];
@@ -79,8 +77,9 @@ test("topics use real links and metadata across imported folders and new vault n
 
 test("topic layout separates hubs and resets against generated positions", async () => {
   const {NoteGraph} = await load("graph.js");
+  installGraphEnvironment(true);
   const noop = () => {};
-  const graph = new NoteGraph({getContext: () => ({}), addEventListener: noop}, noop, noop, noop);
+  const graph = new NoteGraph(graphCanvas(), noop, noop, noop);
   const nodes = [];
   const edges = [];
   for (let cluster = 0; cluster < 7; cluster++) {
@@ -136,8 +135,9 @@ test("mind-map tree supports readable branches, folding, cross links and portabl
 
 test("volumetric 3D projection keeps its spread at quarter turns", async () => {
   const {NoteGraph} = await load("graph.js");
+  installGraphEnvironment(true);
   const noop = () => {};
-  const graph = new NoteGraph({getContext: () => ({}), addEventListener: noop}, noop, noop, noop);
+  const graph = new NoteGraph(graphCanvas(), noop, noop, noop);
   graph.width = 1000;
   graph.height = 700;
   const nodes = [];

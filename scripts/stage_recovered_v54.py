@@ -107,7 +107,7 @@ def stage():
         s = gradle.read_text(encoding="utf-8")
         anchor = 'install("cmudict==1.1.3")'
         assert s.count(anchor) == 1
-        s = s.replace(anchor, anchor + '; install("Pillow==11.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0")')
+        s = s.replace(anchor, anchor + '; install("Pillow==11.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0"); options("--find-links", rootProject.file("pdf-wheels").absolutePath)')
         gradle.write_text(s, encoding="utf-8")
     print(f"Verified and staged {len(modules)} application modules for isolated native QA")
 

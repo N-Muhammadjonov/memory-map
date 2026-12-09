@@ -11,9 +11,19 @@ test("the first successful upload stays visible if the second file fails", async
   const state = {unlocked: true, session: 1, note: null, upload: null, library: "files"};
   const rendered = [];
   const refreshes = [];
+  const inserted = [];
+  let saves = 0;
   const attachFiles = runInNewContext(app.slice(start, end) + "attachFiles", {
     state, AbortController, URLSearchParams, MAX_ATTACHMENT: 16,
     updatePickers() {}, status() {}, fileType: name => (name.endsWith(".png") ? "image" : "text"), async openFile() {},
+    async flush() { return true; },
+    editableAttachmentNote() { return Boolean(state.note); },
+    notionEditor: {getValue: () => ""},
+    notePrefix: () => "",
+    attachmentPointLive: p => p.noteId === state.note?.id && p.session === state.session,
+    insertAttachmentAt: file => inserted.push(file.id),
+    focusAttachmentEnd() {},
+    async flushNote() { saves++; return true; },
     async newNotes([draft]) {
       assert.equal(draft.title, "Scene #1");
       assert.equal(draft.useAvailableTitle, true);
@@ -32,6 +42,8 @@ test("the first successful upload stays visible if the second file fails", async
   await assert.rejects(attachFiles([{name: "Scene #1.png", size: 8}, {name: "Broken.txt", size: 4}]),
     /1 of 2 files attached\. Transfer interrupted/);
   assert.deepEqual(rendered, [{id: "first", name: "Scene #1.png"}]);
+  assert.deepEqual(inserted, ["first"]);
+  assert.equal(saves, 1);
   assert.deepEqual(refreshes, ["graph", "files"]);
   assert.equal(state.upload, null);
 });

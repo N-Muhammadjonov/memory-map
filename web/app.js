@@ -17,7 +17,7 @@ import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js?v=53-editor3";
 import {folderPacket, folderTree, droppedFolders, sortSidebarNotes, canReorderSidebarNote} from "./folder.js?v=54-sidebar1";
 import {LocalSpelling} from "./spelling.js?v=54-motion1";
-import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw1";
+import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw2";
 import {renderProperties} from "./properties.js";
 import {NotionEditor} from "./notion-editor.js?v=54-sidebar1";
 import {DatabaseView, noteFields, STATUS_LIST, PRIORITY_LIST} from "./database-view.js";
@@ -327,7 +327,6 @@ const calculator=setupCalculator($("calculator-dialog"),{insert:insertCalculator
 function openCalculator(range=undefined){if(state.unlocked)calculator.open(captureCalculatorAnchor(range));}
 $("open-calculator").addEventListener("pointerdown",event=>event.preventDefault());
 $("open-calculator").addEventListener("click",()=>openCalculator());
-$("open-global-search")?.addEventListener("click",()=>openVaultSearch());
 $("body").addEventListener("paste",event=>{const text=parseCalculationText(event.clipboardData?.getData("text/plain"));if(!text||!state.sourceMode)return;event.preventDefault();const anchor=captureCalculatorAnchor();try{if(!insertCalculatorResult(text,anchor))throw new Error("Select an editable note first.");}catch(error){status(error.message,true);}});
 
 function insertEditorTool(kind,range){

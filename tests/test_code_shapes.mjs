@@ -116,10 +116,18 @@ test("realistic jitter stays within the line, polygon, circle, and cube recogniz
 class Control {
   handlers = new Map();
   attributes = new Map();
+  dataset = {};
+  style = {};
+  value = "";
+  checked = false;
+  children = [];
+  classList = {toggle() {}, add() {}, remove() {}};
+  replaceChildren(...children) { this.children = children; }
+  add(child) { this.children.push(child); }
   addEventListener(event, handler) { this.handlers.set(event, handler); }
   getAttribute(name) { return this.attributes.get(name); }
   setAttribute(name, value) { this.attributes.set(name, value); }
-  fire(event, data = {}) { return this.handlers.get(event)({preventDefault() {}, ...data}); }
+  fire(event, data = {}) { return (this.handlers.get(event) || this['on' + event])?.({preventDefault() {}, target: this, ...data}); }
 }
 
 test("the drawing editor previews during hold, keeps strokes without hold, and saves snapped shapes", async t => {
@@ -130,6 +138,15 @@ test("the drawing editor previews during hold, keeps strokes without hold, and s
     if (!controls.has(id)) controls.set(id, new Control());
     return controls.get(id);
   };
+  globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+  globalThis.document = {activeElement: null};
+  const pen = new Control();
+  pen.dataset = {drawPen: "#08090a", size: "4"};
+  dialog.querySelectorAll = selector => {
+    assert.equal(selector, "[data-draw-pen]");
+    return [pen];
+  };
+  dialog.querySelector("#draw-dash").value = "solid";
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; dialog.fire("close"); };
   const canvas = dialog.querySelector("#draw-surface");
@@ -137,8 +154,9 @@ test("the drawing editor previews during hold, keeps strokes without hold, and s
   canvas.height = 300;
   canvas.getBoundingClientRect = () => ({width: 320, height: 300, left: 0, top: 0});
   canvas.setPointerCapture = () => {};
-  const context = Object.fromEntries(["beginPath", "fillRect", "moveTo", "lineTo", "stroke", "arc", "fill"]
+  const context = Object.fromEntries(["beginPath", "fillRect", "moveTo", "lineTo", "stroke", "arc", "fill", "save", "restore", "setLineDash", "closePath", "strokeRect", "setTransform", "fillText"]
     .map(name => [name, () => {}]));
+  context.measureText = text => ({width: String(text).length * 8});
   canvas.getContext = () => context;
   canvas.toBlob = resolve => resolve(new Blob(["image"], {type: "image/png"}));
   dialog.querySelector("#draw-snap").checked = true;
@@ -153,7 +171,7 @@ test("the drawing editor previews during hold, keeps strokes without hold, and s
     emit(index ? "pointermove" : "pointerdown", point);
   }
   t.mock.timers.tick(640);
-  assert.equal(dialog.querySelector("#draw-hint").textContent, "Line snapped.");
+  assert.equal(dialog.querySelector("#draw-hint").textContent, "Line snapped");
   emit("pointerup", [145, 145]);
   emit("pointerdown", [200, 40]);
   emit("pointermove", [240, 60]);
@@ -172,6 +190,15 @@ test("scaled drawing coordinates and native range extremes reach the saved strok
     if (!nodes.has(id)) nodes.set(id, new Control());
     return nodes.get(id);
   };
+  globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
+  globalThis.document = {activeElement: null};
+  const pen = new Control();
+  pen.dataset = {drawPen: "#08090a", size: "4"};
+  dialog.querySelectorAll = selector => {
+    assert.equal(selector, "[data-draw-pen]");
+    return [pen];
+  };
+  dialog.querySelector("#draw-dash").value = "solid";
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; dialog.fire("close"); };
   const canvas = dialog.querySelector("#draw-surface");
@@ -181,8 +208,9 @@ test("scaled drawing coordinates and native range extremes reach the saved strok
   canvas.getBoundingClientRect = () => rect;
   canvas.setPointerCapture = () => {};
   const calls = [];
-  const context = Object.fromEntries(["beginPath", "fillRect", "moveTo", "lineTo", "stroke", "arc", "fill", "drawImage"]
+  const context = Object.fromEntries(["beginPath", "fillRect", "moveTo", "lineTo", "stroke", "arc", "fill", "drawImage", "save", "restore", "setLineDash", "closePath", "strokeRect", "setTransform", "fillText"]
     .map(name => [name, (...args) => calls.push([name, ...args])]));
+  context.measureText = text => ({width: String(text).length * 8});
   canvas.getContext = () => context;
   canvas.toBlob = resolve => resolve(new Blob(["fixture"], {type: "image/png"}));
   dialog.querySelector("#draw-color").value = "#08090a";
@@ -211,7 +239,7 @@ test("scaled drawing coordinates and native range extremes reach the saved strok
   shape.fire("change");
   calls.length = 0;
   canvas.fire("pointerdown", {button: 0, pointerId: 1, clientX: 100, clientY: 100});
-  assert.ok(calls.some(call => call[0] === "moveTo" && call[1] === 240 && call[2] === 320));
+  assert.ok(calls.some(call => call[0] === "arc" && call[1] === 240 && call[2] === 320), "preview starts at pointer contact");
   canvas.fire("pointerup", {pointerId: 1, clientX: 180, clientY: 150});
   dialog.querySelector("#draw-undo").fire("click");
   assert.equal(dialog.querySelector("#draw-redo").disabled, false);
@@ -221,8 +249,21 @@ test("scaled drawing coordinates and native range extremes reach the saved strok
   dialog.querySelector("#draw-undo").fire("click");
   await dialog.querySelector("form").fire("submit");
   assert.deepEqual(saved.strokes.map(stroke => [stroke.size, stroke.points[0]]),
-    [[1, [0, 0]], [10, [600, 360]], [20, [1200, 720]], [20, [240, 320]]]);
-  assert.ok(saved.strokes.at(-1).points.length > 3);
+    [[1, [1.5, 1.5]], [10, [600, 360]], [20, [1189, 709]], [20, [400, 320]]]);
+  // V54 uses the dragged bounding box for technical shapes and insets pen
+  // centers by their stroke radius plus one pixel to avoid edge clipping.
+  const diamond = saved.strokes.at(-1);
+  assert.equal(diamond.kind, "Diamond");
+  assert.equal(diamond.points.length, 5);
+  assert.deepEqual(diamond.points[0], diamond.points.at(-1));
+  assert.deepEqual([Math.min(...diamond.points.map(p => p[0])),
+    Math.min(...diamond.points.map(p => p[1])),
+    Math.max(...diamond.points.map(p => p[0])),
+    Math.max(...diamond.points.map(p => p[1]))], [240, 320, 560, 520]);
+  for (const stroke of saved.strokes) for (const [x,y] of stroke.points) {
+    const inset = stroke.size / 2 + 1;
+    assert.ok(x >= inset && x <= 1200 - inset && y >= inset && y <= 720 - inset);
+  }
   assert.equal(saved.keepBase, true);
 });
 

@@ -179,6 +179,11 @@ jobs:
           XOTIRA_AUTH_KEY: ${{ vars.XOTIRA_AUTH_KEY }}
           XOTIRA_AUTH_SITE_URL: ${{ vars.XOTIRA_AUTH_SITE_URL }}
         run: python scripts/build_configuration.py
+      - name: Build and verify the missing Android x86_64 PDFium wheel
+        if: inputs.recovered_runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/build_android_pdf_wheel.py
       - run: python scripts/prepare_android.py
       - run: gradle -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable KVM for Android emulator
