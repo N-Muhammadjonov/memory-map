@@ -198,13 +198,13 @@ def verify(browser):
     assert page.evaluate('delta(before,settled)>.01 && delta(settled,snapshot())<1e-9')
     # Check the real canvas draw calls above the former edge cap.
     page.evaluate('''()=>{g.focusNode("");if(g.living)g.toggleLiving();g.flow=true;const nodes=Array.from({length:24},(_,i)=>({id:'p'+i,title:'P'+i,group:'g'+i%3,kind:'note'}));const edges=[];for(let i=0;i<nodes.length;i++)for(let j=i+1;j<nodes.length;j++)edges.push([nodes[i].id,nodes[j].id]);g.setData(nodes,edges,null,['g0','g1','g2']);g.fit();cancelAnimationFrame(g.frame);g.frame=0;g.alpha=0;const ctx=g.context,arc=ctx.arc;window.particles=(time)=>{const list=[];ctx.arc=function(x,y,r,...rest){if(r===1.1||r===1.65)list.push([x,y]);return arc.call(this,x,y,r,...rest)};try{g.draw(time)}finally{ctx.arc=arc}return list};}''')
-    assert page.evaluate('particles(0).length===276 && g.links.length===276')
-    assert page.evaluate('''()=>{const t=4300/1.08/4;const p0=particles(0),p1=particles(t);const a=g.projected.find(p=>p.id===g.links[0][0].id),b=g.projected.find(p=>p.id===g.links[0][1].id);return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25,p1[0][1]-p0[0][1]-(b.y-a.y)*.25)<1e-6}''')
+    assert page.evaluate('''()=>{const period=4300/1.026,seen=new Set();for(let batch=0;batch<14;batch++){const dots=particles((batch+.25)*period),ids=g.links.map((_,i)=>i).filter(i=>Math.floor(g.flowRanks[i]/20)===batch);if(dots.length!==ids.length||dots.length!==(batch===13?16:20))return false;for(let k=0;k<ids.length;k++){const i=ids[k];if(seen.has(i))return false;seen.add(i);const [a,b]=g.links[i].map(n=>g.projected.find(p=>p.id===n.id));if(Math.hypot(dots[k][0]-a.x-(b.x-a.x)*.25,dots[k][1]-a.y-(b.y-a.y)*.25)>1e-6)return false;}}return seen.size===276 && g.links.length===276}''')
+    assert page.evaluate('''()=>{const period=4300/1.026,t=.2*period,p0=particles(t),p1=particles(t+4300/1.08*.25),i=g.flowRanks.findIndex(r=>r<20),[a,b]=g.links[i].map(n=>g.projected.find(p=>p.id===n.id));return Math.hypot(p1[0][0]-p0[0][0]-(b.x-a.x)*.25*.95,p1[0][1]-p0[0][1]-(b.y-a.y)*.25*.95)<1e-6 && particles(period*14.2).every((p,j)=>Math.hypot(p[0]-p0[j][0],p[1]-p0[j][1])<1e-6)}''')
     page.evaluate('g.focusNode("p0");cancelAnimationFrame(g.frame);g.frame=0')
-    assert page.evaluate('particles(100).length===276')
+    assert page.evaluate('particles(100).length===20')
     page.evaluate('g.flow=false')
     assert page.evaluate('particles(100).length===0')
-    print('Graph: 276/276 link particles, exact tuned flow speed (10% slower than prior), focus and flow-off PASS',flush=True)
+    print('Graph: all 276 links across 14 shuffled batches, maximum 20 active, exact 5% slower motion, focus and flow-off PASS',flush=True)
     assert not errors, errors
     print('Graph: real click, finite rotation/zoom, no drift, recenter, interruption, 2D, reduced motion and manual orbit PASS')
     page.close()

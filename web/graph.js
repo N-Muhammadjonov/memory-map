@@ -4,6 +4,9 @@ const LOCAL_NODE_SPACING = 1.10;
 const ORBIT_SPEED = 0.0062;
 const MIN_RELATIVE_ZOOM = 0.08;
 const MAX_RELATIVE_ZOOM = 14;
+const FLOW_BATCH_SIZE = 20;
+const FLOW_SPEED = 1.026; // 5% slower than the previous 1.08 multiplier.
+const FLOW_TRAVEL_MS = 4300;
 
 const CLUSTER_PALETTE = [
   {hub: "#a083f5", sat: "#6b76d9"},
@@ -358,6 +361,7 @@ export class NoteGraph {
 
     this.points = [];
     this.links = [];
+    this.flowRanks = [];
     this.neighbors = new Map();
     this.projected = [];
     this.labelHits = [];
@@ -600,6 +604,13 @@ export class NoteGraph {
     this.cameraDepth = Math.max(CAMERA_DEPTH, 2.2 * points.reduce((max, point) =>
       Math.max(max, Math.hypot(...point.home), Math.hypot(...point.position)), 0));
     this.links = links;
+    // Stable shuffled batches spread particles across clusters and cover each link once.
+    const shuffled = links.map(([a, b], index) => {
+      const key = edgeKey(a.id, b.id);
+      return {index, key, hash: seed(key)};
+    }).sort((a, b) => a.hash - b.hash || a.key.localeCompare(b.key));
+    this.flowRanks = new Array(links.length);
+    shuffled.forEach(({index}, rank) => { this.flowRanks[index] = rank; });
     // All resolved connections in the renderer's bounded graph must be visible.
     // Previously only four cross-cluster edges per pair were painted, hiding
     // real note links even though they were present in the data.
@@ -1019,6 +1030,10 @@ export class NoteGraph {
       for (const n of this.neighbors.get(highlighted)) neighbors.add(n);
     }
 
+    const flowTime = now * FLOW_SPEED / FLOW_TRAVEL_MS;
+    const batchCount = Math.max(1, Math.ceil(this.links.length / FLOW_BATCH_SIZE));
+    const flowBatch = Math.floor(flowTime) % batchCount;
+    const phase = flowTime % 1;
     ctx.lineCap = "round";
     for (const [index, link] of this.links.entries()) {
       const [a, b] = link;
@@ -1043,9 +1058,9 @@ export class NoteGraph {
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
       ctx.stroke();
-      // One phase-staggered particle per rendered edge, at 120% of the former speed.
-      if (spatial && this.flow) {
-        const phase = (now * 1.08 / 4300 + index * .618) % 1;
+      // Animate only the current group of at most 20 links; every rendered
+      // link gets its turn. Highlighting changes color, not the batch limit.
+      if (spatial && this.flow && Math.floor(this.flowRanks[index] / FLOW_BATCH_SIZE) === flowBatch) {
         ctx.beginPath();
         ctx.arc(from.x + (to.x - from.x) * phase, from.y + (to.y - from.y) * phase, activeEdge ? 1.65 : 1.1, 0, TAU);
         ctx.globalAlpha = activeEdge ? .85 : isHoverActive ? .16 : .48;

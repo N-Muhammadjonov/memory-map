@@ -4,7 +4,7 @@ import {saveBlob, dataUrlBlob} from "./native-downloads.js";
 import {PrintPreview} from "./print-preview.js";
 import {setupAIPanel} from "./ai-panel.js";
 import {localDateTime, reminderCalendarFile, utcReminder, dateKey, monthDays, calendarEntries, buildRoadmaps} from "./work-planning.js";
-import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-flow-tuned2";
+import {GRAPH_NOTE_COLORS, NoteGraph} from "./graph.js?v=54-flow-batches3";
 import {classifyTopics, neighborhood} from "./graph-topics.js";
 import {readMindMap} from "./mind-map-model.js";
 import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
