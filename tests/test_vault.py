@@ -131,7 +131,9 @@ class VaultLifecycleTest(unittest.TestCase):
                 })
                 self.assertEqual(app.call(f"/api/notes/{first}/files/{file['id']}", raw=True), SECRET_FILE)
                 with zipfile.ZipFile(io.BytesIO(app.call("/api/export", raw=True))) as exported:
-                    self.assertIn(b"[[Yangi mavzu]]", exported.read("Asos.md"))
+                    self.assertIn(b"[Mavzu](Yangi%20mavzu.md)", exported.read("Asos.md"))
+                    self.assertIn(SECRET_TEXT.encode(), exported.read("Asos.md"))
+                    self.assertIn("Yangi mavzu.md", exported.namelist())
                     attachment = next(name for name in exported.namelist() if name.startswith("assets/"))
                     self.assertEqual(exported.read(attachment), SECRET_FILE)
                 app.call(f"/api/notes/{second}", {"revision": 2, "trashed": True})
@@ -227,7 +229,12 @@ class VaultLifecycleTest(unittest.TestCase):
                 self.assertEqual(app.call(f"/api/notes/{image['noteId']}/files/{image['id']}", raw=True), SECRET_FILE)
                 self.assertEqual(app.import_folder("Vault", folder), {"notes": 0, "files": 0, "existing": 6})
                 with zipfile.ZipFile(io.BytesIO(app.call("/api/export", raw=True))) as archive:
-                    self.assertEqual(archive.read("Vault/Study/Index.md"), folder["Study/Index.md"])
+                    exported_body = archive.read("Vault/Study/Index.md")
+                    for link in (b"[Study plan](Plan.md#Today)", b"(../Work/Plan.md)",
+                                 b"(../Work/English%20Notes.md#intro)", b"(assets/figure.png)",
+                                 b"[Sound](../assets/audio.mp3)", b"`[[Missing]]`"):
+                        self.assertIn(link, exported_body)
+                    self.assertEqual(app.call(f"/api/notes/{source}")["body"], note["body"])
                     self.assertEqual(archive.read("Vault/Study/assets/figure.png"), SECRET_FILE)
                 self.assertNotIn(b"Study/Index.md", vault.read_bytes())
                 self.assertNotIn(SECRET_FILE, vault.read_bytes())

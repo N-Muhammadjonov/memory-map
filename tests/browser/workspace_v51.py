@@ -62,43 +62,57 @@ def check_spelling_interactions(page):
     page.keyboard.press("Meta+Shift+z")
     expect(paragraph).to_have_text("receive")
 
-    make_note(page, "Single letter corrections", "Speling,")
+    make_note(page, "Single letter corrections", "speling,")
     suffix = 4
+    page.locator('#ribbon-tab-text').click()
     select_chars(page, suffix, suffix + 3)
-    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    bold = page.locator('#ribbon-text [data-note-format="bold"]')
+    expect(bold).to_be_visible()
+    expect(bold).to_be_enabled()
+    bold.click()
+    expect(paragraph.locator("b, strong")).to_have_text("ing")
     page.keyboard.press("End")
     page.wait_for_timeout(250)
-    expect(paragraph).to_have_text("Speling,")
+    expect(paragraph).to_have_text("speling,")
     page.keyboard.press("Space")
-    expect(paragraph).to_have_text("Spelling,")
+    expect(paragraph).to_have_text("spelling,")
     expect(paragraph.locator("b, strong")).to_have_text("ing")
     expect(menu).to_be_hidden()
     expect(page.locator("#note-undo")).to_be_enabled()
     page.keyboard.press("Control+z")
-    expect(paragraph).to_have_text("Speling,")
+    expect(paragraph).to_have_text("speling,")
     expect(paragraph.locator("b, strong")).to_have_text("ing")
     page.keyboard.press("Control+Shift+z")
-    expect(paragraph).to_have_text("Spelling,")
+    expect(paragraph).to_have_text("spelling,")
     page.keyboard.press("End")
     page.keyboard.type(" librery")
     page.keyboard.press("Space")
     page.keyboard.type("today")
-    expect(paragraph).to_have_text("Spelling, library today")
+    expect(paragraph).to_have_text("spelling, library today")
 
-    mixed = "Hello world! Salom, bugun spelingg, please. qzxqzxqz "
+    # Both dictionaries apply in a single note. Keep proper names unmarked.
+    mixed = "Hello world! Nurmuhammad, bugun yaxshi. Maktabda o'quvchlar bor. Please check the spelingg and qzxqzxqz. "
+    mixed_request_start = len(spell_requests)
     make_note(page, "Mixed spelling and formatting", mixed)
     start = mixed.index("spelingg")
+    page.locator('#ribbon-tab-text').click()
     select_chars(page, start, start + len("spelingg"))
-    page.locator('#bubble-bar [data-cmd="bold"]').click()
+    bold = page.locator('#ribbon-text [data-note-format="bold"]')
+    expect(bold).to_be_visible()
+    expect(bold).to_be_enabled()
+    bold.click()
     expect(paragraph.locator("b, strong")).to_have_text("spelingg")
     page.click("#reader-path")
     page.wait_for_function("""() => {
         const words = [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString());
-        return words.includes('spelingg') && words.includes('qzxqzxqz');
+        return words.includes('spelingg') && words.includes('qzxqzxqz') && words.some(word => word === "o'quvchlar");
     }""")
-    allowed = {"salom", "bugun", "spelingg", "qzxqzxqz"}
     marks = spelling_marks(page)
-    assert set(word.lower() for word in marks) <= allowed, (marks, paragraph.inner_html())
+    assert set(word.lower() for word in marks) == {"spelingg", "qzxqzxqz", "o'quvchlar"}, (marks, paragraph.inner_html())
+    submitted = {word.lower() for _, body in spell_requests[mixed_request_start:]
+                 for word in body.get("words", [body["word"]] if "word" in body else [])}
+    assert {"bugun", "yaxshi", "o'quvchlar"} <= submitted, submitted
+    assert "nurmuhammad" not in submitted, submitted
     with page.expect_response(lambda response: response.url.endswith("/api/spelling") and
                               response.request.post_data_json == {"action": "suggest", "word": "qzxqzxqz"}) as lookup:
         click_spelling_mark(page, "qzxqzxqz")
@@ -175,9 +189,26 @@ def main():
             expect(page.locator('#note-cover-image')).to_have_attribute('src', '/assets/covers/cov-40.webp')
             page.wait_for_function("() => document.querySelector('#note-cover-image').naturalWidth > 0")
             page.locator('#attachment-file').set_input_files({'name': 'example.txt', 'mimeType': 'text/plain', 'buffer': b'V51 attachment'})
-            expect(page.locator('#inline-file-list .note-file-preview')).to_contain_text('V51 attachment')
-            page.locator('.note-file-card .note-file-remove').click()
-            expect(page.locator('#inline-file-list .note-file-card')).to_have_count(0)
+            # V54 attaches text documents at the saved note cursor, not in
+            # the legacy list. Assert actual visible document content.
+            embedded = page.locator('.notion-doc .n-file-slot .note-document-block[data-file-name="example.txt"]')
+            expect(embedded).to_have_count(1, timeout=20000)
+            expect(embedded.locator('.note-document-content')).to_be_visible()
+            expect(embedded.locator('.note-document-content')).to_contain_text('V51 attachment')
+            # Move the same attachment to Trash using the note inspector.
+            page.locator('#ribbon-tab-insert').click()
+            page.locator('#note-attachments').click()
+            remove = page.locator('#files').get_by_role('button', name='Move example.txt to Trash', exact=True)
+            expect(remove).to_be_visible()
+            with page.expect_response(lambda response: response.url.endswith('/api/trash') and
+                                      response.request.method == 'POST') as moved:
+                remove.click()
+            assert moved.value.ok, moved.value.text()
+            expect(embedded).to_have_count(0)
+            expect(remove).to_have_count(0)
+            if page.locator('aside.editor').is_visible():
+                page.locator('#toggle-inspector').click()
+            page.locator('#ribbon-tab-text').click()
             page.click('#open-templates')
             expect(page.locator('#template-grid .template-card')).to_have_count(28)
             page.fill('#template-search', 'Career development plan')

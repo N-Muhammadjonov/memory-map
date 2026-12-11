@@ -105,7 +105,7 @@ def main():
             assert marked(page,"green")==["b","a"]
             expect(page.locator(".notion-doc p").first).to_have_text("Alpha beta gamma")
 
-            # V50: cover and attachment preview stay inside the active note.
+            # Cover and embedded document content stay inside the active note.
             page.click("#cycle-cover")
             page.locator(".cover-choice.cov-10").click()
             expect(page.locator("#note-cover")).to_be_visible()
@@ -120,14 +120,19 @@ def main():
             with zipfile.ZipFile(docx, "w") as archive:
                 archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>V50 document text</w:t></w:r></w:p></w:body></w:document>')
             page.locator("#attachment-file").set_input_files({"name": "Inline.docx", "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "buffer": docx.getvalue()})
-            expect(page.locator("#inline-file-list .note-file-preview")).to_contain_text("V50 document text", timeout=20000)
+            embedded = page.locator('.notion-doc .n-file-slot .note-document-block[data-file-name="Inline.docx"]')
+            expect(embedded).to_have_count(1, timeout=20000)
+            expect(embedded.locator(".note-document-content")).to_be_visible(timeout=20000)
+            expect(embedded.locator(".note-document-content")).to_contain_text("V50 document text", timeout=20000)
             expect(page.locator("#reading-panel")).to_be_visible()
             page.click("#nav-home")
             page.locator("#home-panel").get_by_role("button",name=title,exact=True).click()
             expect(page.locator("#note-cover-image")).to_have_attribute("src", "/assets/covers/cov-10.webp")
             expect(page.locator("#note-page-icon")).to_have_text("📚")
-            page.locator("#inline-file-list .note-file-toggle").click()
-            expect(page.locator("#inline-file-list .note-file-preview")).to_contain_text("V50 document text", timeout=20000)
+            embedded = page.locator('.notion-doc .n-file-slot .note-document-block[data-file-name="Inline.docx"]')
+            expect(embedded).to_have_count(1, timeout=20000)
+            expect(embedded.locator(".note-document-content")).to_be_visible(timeout=20000)
+            expect(embedded.locator(".note-document-content")).to_contain_text("V50 document text", timeout=20000)
 
             make_note(page,"Highlight Space exit","start highlight end")
             select_chars(page,6,15)

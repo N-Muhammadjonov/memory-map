@@ -1,6 +1,6 @@
 import {saveBlob} from "./native-downloads.js";
-import {branches, canReparent, descendants, markdownOutline, MAX_DEPTH, MAX_LINKS, MAX_TOPICS,
-  MAX_TOPIC_TITLE, mindLayout, POSITION_LIMIT, readMindMap, TOPIC_COLORS, TOPIC_HEIGHT, TOPIC_SHAPES,
+import {branchDirection, branches, canReparent, descendants, markdownOutline, MAX_DEPTH, MAX_LINKS, MAX_TOPICS,
+  MAX_TOPIC_TITLE, mindLayout, placeNewBranch, POSITION_LIMIT, readMindMap, TOPIC_COLORS, TOPIC_HEIGHT, TOPIC_SHAPES,
   topicTitle} from "./mind-map-model.js";
 
 function el(tag, text, className) {
@@ -113,9 +113,20 @@ export class MindMapBoard {
       if (this.color.value) topic.color = this.color.value;
       else delete topic.color;
     }));
-    tools.replaceChildren(this.shape, this.color, this.addChild, this.addSibling, this.deleteBranch, this.back, this.forward, switchView, ...this.zoomControls,
-      button("Markdown", () => this.export(false)),
-      button("Export mind map", () => this.export(true)), this.saveStatus, this.retry, this.reload);
+    const group = (label, ...controls) => {
+      const section = el("div", undefined, "mind-tool-group");
+      section.setAttribute("role", "group");
+      section.setAttribute("aria-label", label);
+      section.append(...controls);
+      return section;
+    };
+    this.addChild.classList.add("primary");
+    const exportMenu = el("details", undefined, "mind-export");
+    exportMenu.append(el("summary", "Export"), group("Export format", button("Markdown", () => this.export(false)),
+      button("Mind map file", () => this.export(true))));
+    tools.replaceChildren(group("Branches", this.addChild, this.addSibling, this.deleteBranch),
+      group("Appearance", this.shape, this.color), group("History", this.back, this.forward),
+      group("View", switchView, ...this.zoomControls), exportMenu, this.saveStatus, this.retry, this.reload);
 
     this.main = el("div", undefined, "mind-workspace");
     this.scroll = el("section", undefined, "mind-scroll");
@@ -292,6 +303,7 @@ export class MindMapBoard {
       map.topics.find(topic => topic.id === parent).collapsed = false;
       if (sibling) map.topics.splice(map.topics.findIndex(topic => topic.id === selected.id) + 1, 0, node);
       else map.topics.push(node);
+      placeNewBranch(map, this.positions, selected.id, id, sibling);
     }, id);
     this.focusCard(id);
   }
@@ -391,7 +403,7 @@ export class MindMapBoard {
     this.linkLayer.setAttribute("aria-hidden", "true");
     this.plane.append(this.linkLayer);
 
-    for (const {topic, color, side} of layout.nodes) {
+    for (const {topic, color} of layout.nodes) {
       const branch = el("div", undefined, `mind-topic mind-tone-${topic.color || color}`);
       if (topic.id === this.map.root) branch.dataset.root = "";
       branch.dataset.shape = topic.shape || "rectangle";
@@ -416,7 +428,7 @@ export class MindMapBoard {
       const childCount = this.tree.children.get(topic.id).length;
       if (topic.parent !== null && childCount && this.options.editable) {
         const fold = button(topic.collapsed ? "+" + childCount : "−", () => this.fold(topic.id));
-        fold.className = `mind-fold mind-fold-${side < 0 ? "left" : "right"}`;
+        fold.className = "mind-fold";
         fold.title = topic.collapsed ? "Expand branch" : "Collapse branch";
         fold.setAttribute("aria-expanded", String(!topic.collapsed));
         fold.setAttribute("aria-label", fold.title + " · " + topic.title);
@@ -543,6 +555,15 @@ export class MindMapBoard {
       branch.style.top = (y - height / 2) + "px";
       branch.style.width = width + "px";
       branch.style.height = height + "px";
+      const fold = branch.querySelector(".mind-fold");
+      if (fold) {
+        const current = this.positions.get(topic.id);
+        const child = this.tree.children.get(topic.id).map(item => this.positions.get(item.id)).find(Boolean);
+        const parent = this.positions.get(topic.parent);
+        const direction = child ? branchDirection(current, child) :
+          parent ? branchDirection(parent, current) : "right";
+        fold.className = `mind-fold mind-fold-${direction}`;
+      }
       branch.dataset.clipped = String(Boolean(clipped && !expanded));
       branch.dataset.expanded = String(Boolean(expanded && (description || clipped)));
     }
@@ -814,8 +835,9 @@ export class MindMapBoard {
     const paths = [];
     const draw = (a, b, cross = false) => {
       if (!a || !b) return;
-      const horizontal = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) * 0.6;
-      const sign = Math.sign(horizontal ? b.x - a.x : b.y - a.y);
+      const direction = branchDirection(a, b);
+      const horizontal = direction === "left" || direction === "right";
+      const sign = direction === "left" || direction === "top" ? -1 : 1;
       const sx = a.x + (horizontal ? a.width / 2 * sign : 0);
       const ex = b.x - (horizontal ? b.width / 2 * sign : 0);
       const sy = a.y + (horizontal ? 0 : a.height / 2 * sign);
@@ -850,6 +872,7 @@ export class MindMapBoard {
       if (event.button !== 0 || !event.isPrimary || event.target.closest("button, textarea")) return;
       pan = {id: event.pointerId, x: event.clientX + this.scroll.scrollLeft, y: event.clientY + this.scroll.scrollTop};
       this.scroll.setPointerCapture(event.pointerId);
+      this.scroll.classList.add("is-panning");
     });
     this.scroll.addEventListener("pointermove", event => {
       if (pan?.id === event.pointerId) {
@@ -871,7 +894,10 @@ export class MindMapBoard {
       this.drawEdges();
     });
     const finish = event => {
-      if (pan?.id === event.pointerId) pan = null;
+      if (pan?.id === event.pointerId) {
+        pan = null;
+        this.scroll.classList.remove("is-panning");
+      }
       const drag = this.drag;
       if (drag?.id !== event.pointerId) return;
       this.drag = null;
@@ -905,6 +931,7 @@ export class MindMapBoard {
       event.preventDefault();
       if (this.drag) finish({pointerId: this.drag.id, type: "pointercancel"});
       pan = null;
+      this.scroll.classList.remove("is-panning");
       pinch = {distance: Math.max(1, distance(event.touches)), zoom: this.zoom};
     }, {passive: false});
     this.scroll.addEventListener("touchmove", event => {
@@ -930,8 +957,9 @@ export class MindMapBoard {
   updateSize() {
     const contentWidth = Math.ceil(this.layout.width * this.zoom);
     const contentHeight = Math.ceil(this.layout.height * this.zoom);
-    const width = Math.max(this.scroll.clientWidth || 0, contentWidth);
-    const height = Math.max(this.scroll.clientHeight || 0, contentHeight);
+    const viewWidth = this.scroll.clientWidth, viewHeight = this.scroll.clientHeight;
+    const width = Math.max(viewWidth, contentWidth) + viewWidth * 2;
+    const height = Math.max(viewHeight, contentHeight) + viewHeight * 2;
     this.planeX = (width - contentWidth) / 2;
     this.planeY = (height - contentHeight) / 2;
     this.plane.style.left = this.planeX + "px";

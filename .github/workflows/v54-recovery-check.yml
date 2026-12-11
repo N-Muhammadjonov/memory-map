@@ -1,0 +1,62 @@
+name: V54 recovered runtime native QA
+
+on:
+  push:
+    branches: [qa/v54-recovered-runtime]
+  workflow_dispatch:
+
+concurrency:
+  group: v54-recovery-native-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  runtime-integrity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/stage_recovered_v54.py --verify-only
+      - run: python scripts/stage_recovered_v54.py --apply-qa
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_v54_api_integration.py
+      - run: python -m unittest discover -s tests -p test_v54_recovered_documents.py
+
+  # One complete platform matrix is sufficient for CI. Independent QA
+  # repeat checks are performed separately and do not rebuild this matrix.
+  native-build:
+    needs: [runtime-integrity]
+    uses: ./.github/workflows/platform-verification.yml
+    with:
+      recovered_runtime: true
+      upload_artifacts: true
+    secrets: inherit
+
+  refresh-existing-preview:
+    # This explicitly authorized maintenance refresh does not create another
+    # version or release. Keep the published preview intact until all builds pass.
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'V54 UI maintenance:')
+    needs: [native-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_OLD_SHA: 48cc61e85b905b35d78e256828e5748155a181c2
+      EXPECTED_RELEASE_ID: '474815644'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MemoryMap-*
+          path: preview-build
+      - run: python scripts/refresh_v54_preview.py preview-build

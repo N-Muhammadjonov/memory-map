@@ -2,19 +2,12 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {NoteGraph} from "../web/graph.js";
 
-globalThis.window = {devicePixelRatio: 1};
-globalThis.matchMedia = () => ({matches: false});
-globalThis.ResizeObserver = class { observe() {} };
-globalThis.requestAnimationFrame = () => 1;
+import {graphCanvas, installGraphEnvironment} from "./canvas-fixture.mjs";
+installGraphEnvironment();
 
 function makeGraph(width = 820, height = 530) {
   const moves = [];
-  const canvas = {
-    clientWidth: width, clientHeight: height,
-    getContext: () => ({}), addEventListener() {}, setPointerCapture() {},
-    getBoundingClientRect: () => ({left: 0, top: 0}),
-    classList: {toggle() {}, remove() {}},
-  };
+  const canvas = graphCanvas(width, height);
   const graph = new NoteGraph(canvas, () => {}, () => {}, (id, point) => moves.push({id, point}));
   graph.resize();
   return {graph, moves};

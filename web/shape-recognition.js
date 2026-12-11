@@ -231,6 +231,17 @@ export function anchoredShapeStroke(kind, start, end) {
   const length = Math.hypot(dx, dy);
   if (kind === "Line") return [start, end];
   if (length < 1) return [start, end];
+  if(kind==="Arrow"||kind==="Double arrow"){
+    const ux=dx/length,uy=dy/length,w=Math.min(32,length*.32),h=w*.55;
+    const tip=(p,sign)=>[[p[0]-sign*ux*w-uy*h,p[1]-sign*uy*w+ux*h],p,[p[0]-sign*ux*w+uy*h,p[1]-sign*uy*w-ux*h]];
+    return kind==="Arrow"?[start,end,...tip(end,1)]:[...tip(start,-1),start,end,...tip(end,1)];
+  }
+  if(kind==="Star"){
+    const cx=(start[0]+end[0])/2,cy=(start[1]+end[1])/2,rx=Math.max(2,Math.abs(dx)/2),ry=Math.max(2,Math.abs(dy)/2);
+    return Array.from({length:11},(_,i)=>{const a=-Math.PI/2+i*Math.PI/5,k=i%2?.42:1;return [cx+rx*k*Math.cos(a),cy+ry*k*Math.sin(a)];});
+  }
+  if(kind==="Check mark")return [start,[start[0]+dx*.34,start[1]+dy],[end[0],start[1]]];
+  if(kind==="Cross")return [start,end,[(start[0]+end[0])/2,(start[1]+end[1])/2],[end[0],start[1]],[start[0],end[1]]];
   const sx = Math.sign(dx || 1), sy = Math.sign(dy || 1);
   if (kind === "Rectangle" || kind === "Square") {
     const side = Math.max(Math.abs(dx), Math.abs(dy));
@@ -289,4 +300,79 @@ export function anchoredShapeStroke(kind, start, end) {
     const a = a0 + i * TAU / 64;
     return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)];
   });
+}
+
+// Technical drawing geometry. Coordinates use the fixed 1200 x 720 logical paper.
+// Subpaths prevent false connecting segments (arrows, axes, crosses, wireframes).
+export const drawingBounds = points => bounds(points);
+export const drawingRound = n => Math.round(n*1000)/1000;
+export const drawingPaths = stroke => {
+  const ends=[0,...(stroke.breaks||[]),stroke.points.length];
+  return ends.slice(0,-1).map((i,j)=>stroke.points.slice(i,ends[j+1]));
+};
+export function drawingFit(points, width=1200, height=720, inset=0){
+  const [l,t,r,b]=bounds(points),w=r-l,h=b-t;
+  if(![l,t,r,b,inset].every(Number.isFinite)||w>width-2*inset+1e-7||h>height-2*inset+1e-7)return null;
+  const dx=Math.max(inset-l,Math.min(0,width-inset-r)),dy=Math.max(inset-t,Math.min(0,height-inset-b));
+  return points.map(([x,y])=>[drawingRound(x+dx),drawingRound(y+dy)]);
+}
+export function drawingTranslate(stroke, dx, dy, width=1200,height=720){
+  const points=drawingFit(stroke.points.map(([x,y])=>[x+dx,y+dy]),width,height,0);
+  return points?{...stroke,points}:null;
+}
+export function drawingTransform(stroke, {angle=0,sx=1,sy=1,dx=0,dy=0}={},width=1200,height=720){
+  if(![angle,sx,sy,dx,dy].every(Number.isFinite)||sx<=0||sy<=0)return null;
+  const [l,t,r,b]=bounds(stroke.points),cx=(l+r)/2,cy=(t+b)/2,c=Math.cos(angle*Math.PI/180),s=Math.sin(angle*Math.PI/180);
+  const points=drawingFit(stroke.points.map(([x,y])=>{x=(x-cx)*sx;y=(y-cy)*sy;return [cx+c*x-s*y+dx,cy+s*x+c*y+dy]}),width,height,0);
+  return points?{...stroke,points}:null;
+}
+export function drawingHit(strokes, point, tolerance=10, interior=false){
+  // Last painted layer wins when paths overlap. Filled shapes and text have an interior hit target.
+  for(let i=strokes.length-1;i>=0;i--){const stroke=strokes[i],paths=drawingPaths(stroke),radius=Math.max(3,stroke.size/2)+tolerance;
+    if(paths.some(p=>p.length===1?distance(point,p[0])<=radius:p.slice(1).some((q,j)=>segmentDistance(point,p[j],q)<=radius)))return i;
+    if((stroke.kind==='Text'||stroke.fill)&&paths.some(p=>{
+      let inside=false;for(let j=0,k=p.length-1;j<p.length;k=j++){const [x,y]=p[j],[a,b]=p[k];if((y>point[1])!==(b>point[1])&&point[0]<(a-x)*(point[1]-y)/(b-y)+x)inside=!inside;}return inside;
+    }))return i;
+  }
+  if(interior){for(let i=strokes.length-1;i>=0;i--){const s=strokes[i];if(!s.closed)continue;for(const p of drawingPaths(s)){let inside=false;for(let j=0,k=p.length-1;j<p.length;k=j++){const [x,y]=p[j],[a,b]=p[k];if((y>point[1])!==(b>point[1])&&point[0]<(a-x)*(point[1]-y)/(b-y)+x)inside=!inside;}if(inside)return i;}}}
+  return -1;
+}
+export function technicalShape(kind, start, end, width=1200,height=720,inset=0){
+  if(![...start,...end,width,height].every(Number.isFinite))return null;
+  const x0=Math.min(start[0],end[0]),y0=Math.min(start[1],end[1]),x1=Math.max(start[0],end[0]),y1=Math.max(start[1],end[1]);
+  let w=x1-x0,h=y1-y0;const len=distance(start,end);if(len<1)return null;
+  if(kind==='Square'||kind==='Circle'||kind==='Cube'){
+    // Constrain using the dominant drag axis. A horizontal drag must not jump
+    // from a full-size shape to a one-pixel shape on a slight vertical motion.
+    const side=Math.max(1,Math.min(Math.max(w,h),width-2*inset,height-2*inset));w=h=side;
+  }
+  let l=start[0]<=end[0]?x0:x1-w,t=start[1]<=end[1]?y0:y1-h,r=l+w,b=t+h,cx=(l+r)/2,cy=(t+b)/2;
+  const p=(u,v)=>[l+w*u,t+h*v],close=ps=>[...ps,ps[0]],arc=(from,to,rx=w/2,ry=h/2,n=64)=>Array.from({length:n+1},(_,i)=>{const a=from+(to-from)*i/n;return[cx+rx*Math.cos(a),cy+ry*Math.sin(a)]});
+  let paths,closed=false;
+  const arrow=(a,z)=>{const dx=z[0]-a[0],dy=z[1]-a[1],d=Math.hypot(dx,dy),u=dx/d,v=dy/d,head=Math.min(22,d*.26),side=head*.5;return [[z[0]-u*head-v*side,z[1]-v*head+u*side],z,[z[0]-u*head+v*side,z[1]-v*head-u*side]]};
+  if(['Line','Arrow','Double arrow','Dimension'].includes(kind)){paths=[[start,end]];if(kind!=='Line')paths.push(arrow(start,end));if(kind==='Double arrow'||kind==='Dimension')paths.push(arrow(end,start));}
+  else if(kind==='Rectangle'||kind==='Square'){paths=[close([p(0,0),p(1,0),p(1,1),p(0,1)])];closed=true;}
+  else if(kind==='Circle'||kind==='Ellipse'){if(w<1||h<1)return null;paths=[arc(0,TAU)];closed=true;}
+  else if(kind==='Arc'){if(w<1||h<1)return null;paths=[arc(Math.PI,TAU)];}
+  else if(kind==='Triangle'||kind==='Right triangle'||kind==='Diamond'||kind==='Trapezoid'||kind==='Parallelogram'){
+    const map={Triangle:[p(.5,0),p(1,1),p(0,1)],'Right triangle':[p(0,0),p(1,1),p(0,1)],Diamond:[p(.5,0),p(1,.5),p(.5,1),p(0,.5)],Trapezoid:[p(.25,0),p(.75,0),p(1,1),p(0,1)],Parallelogram:[p(.25,0),p(1,0),p(.75,1),p(0,1)]};paths=[close(map[kind])];closed=true;
+  }else if(['Pentagon','Hexagon','Octagon','Star'].includes(kind)){
+    const n={Pentagon:5,Hexagon:6,Octagon:8,Star:10}[kind],raw=Array.from({length:n},(_,i)=>{const a=-Math.PI/2+i*TAU/n,k=kind==='Star'&&i%2?.42:1;return [Math.cos(a)*k,Math.sin(a)*k]});
+    const [a,z,d,e]=bounds(raw);paths=[close(raw.map(([x,y])=>p((x-a)/(d-a),(y-z)/(e-z))))];closed=true;
+  }else if(kind==='Cross'){paths=[[p(0,0),p(1,1)],[p(0,1),p(1,0)]];}
+  else if(kind==='Check mark'){paths=[[p(0,.53),p(.33,1),p(1,0)]];}
+  else if(kind==='Cube'||kind==='Cuboid'){
+    const a=p(0,.26),z=p(.74,.26),c=p(.74,1),d=p(0,1),e=p(.26,0),f=p(1,0),g=p(1,.74);paths=[close([a,z,c,d]),[a,e,f,z],[f,g,c]];
+  }else if(kind==='Cylinder'){
+    const ry=h*.13,rx=w/2;const top=Array.from({length:65},(_,i)=>[cx+rx*Math.cos(i*TAU/64),t+ry+ry*Math.sin(i*TAU/64)]),bottom=Array.from({length:33},(_,i)=>[cx+rx*Math.cos(i*Math.PI/32),b-ry+ry*Math.sin(i*Math.PI/32)]);paths=[top,[[l,t+ry],[l,b-ry]],[[r,t+ry],[r,b-ry]],bottom];
+  }else if(kind==='Cone'){
+    const ry=h*.13,rx=w/2;paths=[[p(.5,0),[l,b-ry]],[p(.5,0),[r,b-ry]],Array.from({length:65},(_,i)=>[cx+rx*Math.cos(i*TAU/64),b-ry+ry*Math.sin(i*TAU/64)])];
+  }else if(kind==='Axes'){
+    const a=p(0,.5),z=p(1,.5),c=p(.5,1),d=p(.5,0);if(w<4||h<4)return null;paths=[[a,z],arrow(a,z),[c,d],arrow(c,d)];for(let i=1;i<8;i++){if(i===4)continue;paths.push([p(i/8,.48),p(i/8,.52)],[p(.48,i/8),p(.52,i/8)]);}
+  }else if(kind==='Angle'){
+    const a=p(0,1),z=p(1,1),d=p(.65,0);paths=[[d,a,z]];const rad=Math.min(w,h)*.25,ang=Math.atan2(d[1]-a[1],d[0]-a[0]);paths.push(Array.from({length:25},(_,i)=>[a[0]+rad*Math.cos(ang*i/24),a[1]+rad*Math.sin(ang*i/24)]));
+  }else return null;
+  if(!paths?.length||(!['Line','Arrow','Double arrow','Dimension'].includes(kind)&&(w<1||h<1)))return null;
+  let points=[],breaks=[];for(const path of paths){if(points.length)breaks.push(points.length);points.push(...path);}
+  if(inset>0){let scale=1;for(const [x,y] of points){const dx=x-start[0],dy=y-start[1];if(dx>0)scale=Math.min(scale,(width-inset-start[0])/dx);if(dx<0)scale=Math.min(scale,(inset-start[0])/dx);if(dy>0)scale=Math.min(scale,(height-inset-start[1])/dy);if(dy<0)scale=Math.min(scale,(inset-start[1])/dy);}if(!Number.isFinite(scale)||scale<=0)return null;points=points.map(([x,y])=>[start[0]+(x-start[0])*scale,start[1]+(y-start[1])*scale]);}points=drawingFit(points,width,height,inset);return points?{kind,points,...(breaks.length?{breaks}:{}),...(closed?{closed:true}:{})}:null;
 }

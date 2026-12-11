@@ -44,6 +44,8 @@ class _FakeServer:
 
     def __init__(self, vault: Vault, port: int = 4725) -> None:
         self.vault = vault
+        from document_edit import WorkingCopies
+        self.working_copies = WorkingCopies(vault)
         self.server_port = port
         self.host = f"127.0.0.1:{port}"
         self.origin = f"http://{self.host}"

@@ -12,6 +12,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from telemetry import VERSION
+from scripts.macos_disk_image import create_verified_dmg
 
 name, binary_path = sys.argv[1:3]
 binary = Path(binary_path)
@@ -47,8 +48,7 @@ elif "macos" in name:
         staging.mkdir()
         subprocess.run(["ditto", str(app), str(staging / app.name)], check=True)
         (staging / "Applications").symlink_to("/Applications", target_is_directory=True)
-        subprocess.run(["hdiutil", "create", "-volname", "Memory Map", "-srcfolder", str(staging),
-                        "-fs", "HFS+", "-format", "UDZO", "-ov", str(package)], check=True)
+        create_verified_dmg(staging, package)
         if publisher_configured:
             subprocess.run(["codesign", "--force", "--timestamp", "--sign", sign, str(package)], check=True)
             notarization = subprocess.run(["xcrun", "notarytool", "submit", str(package), "--apple-id", os.environ["APPLE_ID"],

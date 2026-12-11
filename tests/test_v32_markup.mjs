@@ -12,12 +12,13 @@ class Element {
     this.value = "";
     this.children = [];
     this.style = {};
+    this.dataset = {};
     this.attrs = new Map();
     this.listeners = new Map();
     this.classes = new Set();
     this.classList = {
-      add: value => this.classes.add(value),
-      remove: value => this.classes.delete(value),
+      add: (...values) => values.forEach(value => this.classes.add(value)),
+      remove: (...values) => values.forEach(value => this.classes.delete(value)),
       contains: value => this.classes.has(value),
       toggle: (value, force = !this.classes.has(value)) => force ? this.classes.add(value) : this.classes.delete(value),
     };
@@ -38,6 +39,8 @@ class Element {
   decode() { return Promise.resolve(); }
   setPointerCapture() {}
   getContext() { return this.ctx; }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
 }
 
 test("file previews use content signatures, accept common files, and fall back on unknown binary", () => {
@@ -66,7 +69,7 @@ test("pointer coordinates and hit tests remain tied to the page", () => {
 });
 
 test("draw, type, erase, undo, and reopen a file view without changing the original", async () => {
-  globalThis.document = {createElement: tag => new Element(tag)};
+  globalThis.document = {createElement: tag => new Element(tag), createElementNS: (_ns, tag) => new Element(tag)};
   globalThis.ResizeObserver = class {observe() {} disconnect() {}};
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};
@@ -89,9 +92,10 @@ test("draw, type, erase, undo, and reopen a file view without changing the origi
   const viewer = new FileViewer(new Element("div"), new Element("div"), new Element("h2"), request);
   const file = {name: "snapshot", id: "img"};
   await viewer.open("note", file);
+  assert.ok(viewer.active.markup, viewer.container.children[0]?.textContent);
   const board = viewer.active.markup;
   assert.equal(board.open.disabled, false);
-  board.open.fire("click");
+  await board.open.fire("click");
   board.layer.fire("pointerdown", {button: 0, pointerId: 1, clientX: 90, clientY: 80});
   board.layer.fire("pointermove", {pointerId: 1, clientX: 170, clientY: 140});
   board.layer.fire("pointerup", {pointerId: 1, clientX: 250, clientY: 200});
@@ -115,13 +119,13 @@ test("draw, type, erase, undo, and reopen a file view without changing the origi
 });
 
 test("Office page navigation saves marks against the page or sheet that owns them", async () => {
-  globalThis.document = {createElement: tag => new Element(tag)};
+  globalThis.document = {createElement: tag => new Element(tag), createElementNS: (_ns, tag) => new Element(tag)};
   globalThis.ResizeObserver = class {observe() {} disconnect() {}};
   globalThis.requestAnimationFrame = () => 1;
   globalThis.cancelAnimationFrame = () => {};
   const saved = [];
   const request = async (path, options) => {
-    if (path.endsWith("?view=document")) return {sections: [{title: "First", rows: [["1"]]}, {title: "Second", rows: [["2"]]}]};
+    if (path.endsWith("?view=document&images=refs")) return {sections: [{title: "First", rows: [["1"]]}, {title: "Second", rows: [["2"]]}]};
     if (options.body) {
       saved.push(path);
       return {revision: 1};
@@ -130,6 +134,7 @@ test("Office page navigation saves marks against the page or sheet that owns the
   };
   const viewer = new FileViewer(new Element("div"), new Element("div"), new Element("h2"), request);
   await viewer.open("note", {id: "file", name: "Sheet.xlsx"});
+  assert.ok(viewer.active.markup, viewer.container.children[0]?.textContent);
   const markup = viewer.active.markup;
   markup.addMarks([{kind: "text", size: 20, color: "#333333", point: [0.5,0.5], text: "One"}]);
   await viewer.tools.children[0].children[2].fire("click");

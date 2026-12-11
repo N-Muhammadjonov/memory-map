@@ -6,7 +6,7 @@
   var token = location.hash.slice(1);
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return;
   var ALLOWED = {
-    "xotira-theme": 1, "xotira-lang": 1, "xotira-a11y": 1, "memorymap-spell-en": 1, "xotira-word-goal": 1,
+    "xotira-theme": 1, "xotira-lang": 1, "xotira-a11y": 1, "memorymap-spell-en": 1, "memorymap-spell-language": 1, "xotira-word-goal": 1,
     "xotira-graph-pill": 1, "xotira-home-dismissed": 1, "xotira-fsrs-v1": 1, "memorymap-note-wide": 1
   };
   function send(payload) {

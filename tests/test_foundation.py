@@ -172,13 +172,22 @@ class FoundationTests(unittest.TestCase):
         context = build_context_pack(self.vault, "quaternion", max_chars=1000, hops=2)
         self.assertLessEqual(context["chars"], 1000)
         self.assertEqual({item["id"] for item in context["notes"]}, {self.first, self.second, self.third})
+        # Relationship synchronization may already have added note revisions.
+        baseline = self.vault.get_note(self.first)
+        original_history = self.vault.history(self.first, "note")["revisions"]
         self.vault.append_to_note(self.first, "New keyword is ossuary.")
+        current = self.vault.get_note(self.first)
+        self.assertEqual(current["revision"], baseline["revision"] + 1)
         self.assertEqual(search_brain(self.vault, "ossuary")["count"], 1)
-        restored = self.vault.restore_history(self.first, "note", 1, 2)
+        with self.assertRaises(VaultError) as stale:
+            self.vault.restore_history(self.first, "note", baseline["revision"], baseline["revision"])
+        self.assertEqual(stale.exception.status, 409)
+        restored = self.vault.restore_history(self.first, "note", baseline["revision"], current["revision"])
+        self.assertEqual(restored["body"], baseline["body"])
         self.assertNotIn("ossuary", restored["body"])
-        self.assertEqual(restored["revision"], 3)
+        self.assertEqual(restored["revision"], current["revision"] + 1)
         self.assertEqual(search_brain(self.vault, "ossuary")["count"], 0)
-        self.assertEqual(self.vault.history(self.first, "note")["revisions"], [2, 1])
+        self.assertEqual(self.vault.history(self.first, "note")["revisions"], [current["revision"], baseline["revision"], *original_history])
 
     def test_tasks_preserve_line_endings_and_reject_stale_edits(self) -> None:
         task = self.vault.tasks()[0]

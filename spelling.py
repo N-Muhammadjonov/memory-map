@@ -1,136 +1,144 @@
-"""Local-only English spelling lookup; never store submitted text."""
-from functools import lru_cache
+"""Local offline spelling backed by Spylls and upstream Hunspell dictionaries."""
+from __future__ import annotations
+
+from difflib import SequenceMatcher
+from functools import cache, lru_cache
+from itertools import islice
+from pathlib import Path
 import re
-from string import ascii_lowercase
+from threading import Lock
+from typing import TYPE_CHECKING
+
 from vault import VaultError
 
-_WORD = re.compile(r"[a-z]+(?:'[a-z]+)*\Z")
-_KEYS = {letter: (row, column + offset) for row, (letters, offset) in enumerate(
-    (("qwertyuiop", 0), ("asdfghjkl", 0.25), ("zxcvbnm", 0.75))
-) for column, letter in enumerate(letters)}
-_COMMON_MISSPELLINGS = {
-    "definately": "definitely",
-    "librery": "library",
-    "seperate": "separate",
-}
+if TYPE_CHECKING:
+    from spylls.hunspell import Dictionary
+
+_WORD = re.compile(r"[a-zA-Z]+(?:['ʻʼ‘’`][a-zA-Z]+)*\Z")
+_QUOTES = str.maketrans("ʻʼ‘’`", "'''''")
+_DATA = Path(__file__).resolve().with_name("spell-dictionaries")
+_LOAD_LOCK = Lock()
 
 
-@lru_cache(maxsize=1)
-def english_words():
-    import cmudict
+@cache
+def _load_dictionaries() -> tuple[Dictionary, Dictionary, Dictionary]:
+    from spylls.hunspell import Dictionary
 
-    words = set(cmudict.words())
-    # Common UK variants and product/technology terms not covered by CMUdict.
-    words.update("organise organised organising organisation organisations recognise recognised recognising recognition specialise specialised specialising programme programmes travelling travelled modelling modelled behaviour behavioural favourite favourites centre centres centred theatre theatres analyse analysed analysing colour coloured colouring colourful metre metres litre litres defence offence offences licence licences practise practised practising judgement judgements learnt enrol enrolled enrolment macos ios android ielts pdf docx xlsx pptx html markdown webview github api css javascript typescript online offline workflow workflows frontend backend screenshot screenshots timezone timezones autofill dropdown dropdowns scrollbar scrollbars autocorrect spellcheck spellchecker spellchecking refactor refactors refactored refactoring".split())
-    return frozenset(words)
+    return (Dictionary.from_files(str(_DATA / "en_GB")), Dictionary.from_files("en_US"),
+            Dictionary.from_files(str(_DATA / "uz_UZ")))
 
 
-def _valid_word(word):
-    return isinstance(word, str) and len(word) <= 64 and bool(_WORD.fullmatch(word))
+@cache
+def _dictionaries() -> tuple[Dictionary, Dictionary, Dictionary]:
+    with _LOAD_LOCK:
+        return _load_dictionaries()
 
 
-def _is_known(word, dictionary):
-    return word in dictionary or (word.endswith("'s") and word[:-2] in dictionary)
+def _valid_word(word: object) -> bool:
+    return isinstance(word, str) and 1 <= len(word) <= 64 and bool(_WORD.fullmatch(word))
 
 
-def misspelled_words(words):
+def _english_form(word: str) -> str:
+    return word.translate(_QUOTES)
+
+
+def _uzbek_form(word: str) -> str:
+    return re.sub(r"(?i)(?<=[og])ʼ", "ʻ", _english_form(word).replace("'", "ʼ"))
+
+
+@lru_cache(maxsize=8192)
+def spelling_known(word: str) -> bool:
+    gb, us, uz = _dictionaries()
+    latin = _english_form(word)
+    return (gb.lookup(latin) or us.lookup(latin) or uz.lookup(_uzbek_form(word)) or
+            word.islower() and any(dictionary.lookup(form.title()) for dictionary, form in
+                                    ((gb, latin), (us, latin), (uz, _uzbek_form(word)))))
+
+
+def misspelled_words(words: object) -> list[str]:
     if not isinstance(words, list) or len(words) > 256 or not all(map(_valid_word, words)):
         raise VaultError("Invalid spelling request.", 400)
-    dictionary = english_words()
-    return [word for word in dict.fromkeys(words) if not _is_known(word, dictionary)]
+    return [word for word in dict.fromkeys(words) if word.islower() and not spelling_known(word)]
 
 
-def _suggestion_dictionary(word):
+def _single_change(source: str, candidate: str) -> str:
+    if len(source) == len(candidate):
+        return "replace" if sum(a != b for a, b in zip(source, candidate)) == 1 else ""
+    shorter, longer = sorted((source, candidate), key=len)
+    if len(longer) != len(shorter) + 1:
+        return ""
+    for index in range(len(longer)):
+        if longer[:index] + longer[index + 1:] == shorter:
+            double = any(longer[index] == longer[adjacent] for adjacent in (index - 1, index + 1)
+                         if 0 <= adjacent < len(longer))
+            return "double" if double else "length"
+    return ""
+
+
+def _candidate_weight(source: str, candidate: str) -> int:
+    source, candidate = _english_form(source), _english_form(candidate)
+    change = _single_change(source, candidate)
+    if change == "double":
+        return 3
+    if len(source) == len(candidate):
+        mismatches = [index for index, (a, b) in enumerate(zip(source, candidate)) if a != b]
+        if len(mismatches) == 2 and mismatches[1] == mismatches[0] + 1:
+            start = mismatches[0]
+            if source[start:start + 2] == candidate[start:start + 2][::-1]:
+                return 2
+    return 1 if change else 0
+
+
+@lru_cache(maxsize=256)
+def _engine_suggestions(word: str, language: int) -> tuple[str, ...]:
+    form = _uzbek_form(word) if language == 2 else _english_form(word)
+    result = []
+    for candidate in islice(_dictionaries()[language].suggest(form), 9):
+        if _valid_word(candidate) and SequenceMatcher(None, _english_form(form), _english_form(candidate.lower()), autojunk=False).ratio() >= .66:
+            result.append(candidate)
+    return tuple(dict.fromkeys(result))
+
+
+def spelling_suggestions(word: object) -> list[str]:
     if not _valid_word(word):
         raise VaultError("Invalid spelling request.", 400)
-    return english_words()
-
-
-def _one_edit_candidates(word, dictionary):
-    swaps, doubled, other = set(), set(), set()
-    for index, letter in enumerate(word):
-        before, after = word[:index], word[index + 1:]
-        if after and letter != after[0]:
-            swaps.add(before + after[0] + letter + after[1:])
-        if after.startswith(letter):
-            doubled.add(before + after)
-        doubled.add(before + letter + letter + after)
-        other.add(before + after)
-        other.update(before + replacement + after for replacement in ascii_lowercase + "'")
-    for index in range(len(word) + 1):
-        other.update(word[:index] + letter + word[index:] for letter in ascii_lowercase + "'")
-    return tuple({candidate for candidate in group if _is_known(candidate, dictionary)}
-                 for group in (swaps, doubled, other))
-
-
-def one_letter_correction(word):
-    dictionary = _suggestion_dictionary(word)
-    if len(word) < 4 or not word.isalpha() or _is_known(word, dictionary):
-        return None
-    swaps, doubled, other = _one_edit_candidates(word, dictionary)
-    if swaps:
-        return None
-    # Missing or repeated doubled letters are a stronger signal than arbitrary
-    # substitutions. Leave equally plausible alternatives for the user to pick.
-    candidates = {candidate for candidate in doubled or other if candidate.isalpha()}
-    if len(candidates) != 1:
-        return None
-    candidate = candidates.pop()
-    if len(candidate) != len(word) or _COMMON_MISSPELLINGS.get(word) == candidate:
-        return candidate
-    # A unique substitution can still be an unrelated word in a mixed-language
-    # note. Automatically apply only nearby-key slips or known misspellings.
-    typed, expected = next((typed, expected) for typed, expected in zip(word, candidate) if typed != expected)
-    row, column = _KEYS[typed]
-    other_row, other_column = _KEYS[expected]
-    return candidate if abs(row - other_row) <= 1 and abs(column - other_column) <= 1 else None
-
-
-def _within_two_edits(word, candidate):
-    previous = list(range(len(candidate) + 1))
-    for i, letter in enumerate(word, 1):
-        current = [i]
-        for j, expected in enumerate(candidate, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (letter != expected)))
-        if min(current) > 2:
-            return False
-        previous = current
-    return previous[-1] <= 2
-
-
-def _two_edit_candidates(word, dictionary):
-    if len(word) < 5:
+    assert isinstance(word, str)
+    if len(word) < 3 or not word.islower() or spelling_known(word):
         return []
-    # Require a shared edge and enough letters for a meaningful match.
-    nearby = (candidate for candidate in dictionary
-              if abs(len(candidate) - len(word)) <= 2
-              and (candidate.startswith(word[:2]) or candidate.endswith(word[-2:]))
-              and _within_two_edits(word, candidate))
-    return sorted(nearby, key=lambda candidate: (
-        not (candidate.startswith(word[:2]) and candidate.endswith(word[-2:])),
-        abs(len(candidate) - len(word)),
-        candidate,
-    ))[:5]
+    latin = _english_form(word)
+    order = (2, 0, 1) if re.search(r"[og]'", latin) else (0, 1, 2)
+    suggestions = dict.fromkeys(candidate for language in order for candidate in _engine_suggestions(word, language))
+    return sorted(suggestions, key=lambda candidate: -_candidate_weight(word, candidate))[:5]
 
 
-def spelling_suggestions(word):
-    dictionary = _suggestion_dictionary(word)
-    if len(word) < 3 or _is_known(word, dictionary):
-        return []
-    swaps, doubled, other = _one_edit_candidates(word, dictionary)
-    if swaps or doubled:
-        return sorted(swaps)[:5] or sorted(doubled)[:5]
-    if len(word) <= 4 and len(other) > 2:
-        return []
-    return sorted(other)[:5] if other else _two_edit_candidates(word, dictionary)
+def one_letter_correction(word: object) -> str | None:
+    """Decide when a dictionary suggestion is safe to apply on Space."""
+    if not _valid_word(word):
+        raise VaultError("Invalid spelling request.", 400)
+    assert isinstance(word, str)
+    if not word.isascii() or not word.islower() or not word.isalpha() or len(word) < 4 or spelling_known(word):
+        return None
+    candidates = dict.fromkeys(candidate for index in (0, 1) for candidate in _engine_suggestions(word, index)
+                               if candidate.islower() and _single_change(word, candidate))
+    doubled = [candidate for candidate in candidates if _single_change(word, candidate) == "double"]
+    plausible = doubled or list(candidates)
+    if len(plausible) != 1 or not (_candidate_weight(word, plausible[0]) == 3 or
+                                    plausible[0] in _engine_suggestions(word, 0)[:1]):
+        return None
+    # A near Uzbek dictionary suggestion is a reason to leave the text intact.
+    if any(_candidate_weight(word, candidate) >= _candidate_weight(word, plausible[0])
+           for candidate in _engine_suggestions(word, 2)):
+        return None
+    return plausible[0]
 
 
-def verify_dictionary():
-    """A release smoke check for the bundled data and UK variants."""
+def verify_dictionary() -> bool:
     return (
-        misspelled_words(["word", "speling", "recieve", "organisation"]) == ["speling", "recieve"]
+        misspelled_words(["word", "speling", "recieve", "organisation", "maktabda", "o'quvchlar"]) ==
+        ["speling", "recieve", "o'quvchlar"]
+        and all(spelling_known(word) for word in ("illustrates", "colour", "oʻquvchilar", "ta’lim"))
         and spelling_suggestions("recieve")[:1] == ["receive"]
-        and spelling_suggestions("speling")[:1] == ["spelling"]
+        and spelling_suggestions("o'quvchlar")[:1] == ["oʻquvchilar"]
         and one_letter_correction("recieve") is None
         and one_letter_correction("speling") == "spelling"
     )

@@ -717,7 +717,7 @@ export class DatabaseView {
   renderCalendar(host, notes) {
     const shell = planElement("section", undefined, "planning-shell");
     const heading = planElement("header", undefined, "planning-heading");
-    const monthTitle = new Intl.DateTimeFormat("en", {month: "long", year: "numeric"}).format(this.month);
+    const monthTitle = new Intl.DateTimeFormat(document.documentElement.lang||"en", {month: "long", year: "numeric"}).format(this.month);
     const buttons = planElement("div", undefined, "planning-actions");
     const changeMonth = step => {
       this.month.setMonth(this.month.getMonth() + step);
@@ -759,7 +759,7 @@ export class DatabaseView {
     }
     const agenda = planElement("section", undefined, "calendar-agenda");
     const agendaHead = planElement("header", undefined, "planning-heading");
-    const dayTitle = new Intl.DateTimeFormat("en", {dateStyle: "full"}).format(new Date(this.calendarDay + "T12:00:00"));
+    const dayTitle = new Intl.DateTimeFormat(document.documentElement.lang||"en", {dateStyle: "full"}).format(new Date(this.calendarDay + "T12:00:00"));
     agendaHead.append(planElement("h3", dayTitle));
     if (this.onNewEvent) agendaHead.append(planButton("New event", () => this.onNewEvent(this.calendarDay), "primary"));
     agenda.append(agendaHead);
@@ -769,7 +769,7 @@ export class DatabaseView {
       const row = planElement("div", undefined, "agenda-row");
       const open = planButton(event.note.title, () => this.onOpenNote(event.note.id), "ghost-btn");
       this.dragNote?.(open, event.note.id);
-      const time = event.at ? new Intl.DateTimeFormat("en", {timeStyle: "short"}).format(new Date(event.at)) : "";
+      const time = event.at ? new Intl.DateTimeFormat(document.documentElement.lang||"en", {timeStyle: "short"}).format(new Date(event.at)) : "";
       row.append(open, planElement("span", [event.due ? "Due" : "", time ? "Reminder · " + time : ""].filter(Boolean).join(" · "), "plan-meta"));
       agenda.append(row);
     }

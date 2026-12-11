@@ -9,6 +9,9 @@ on:
       upload_artifacts:
         type: boolean
         default: false
+      recovered_runtime:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +43,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Stage recovered application runtime (QA only)
+        if: inputs.recovered_runtime
+        run: python scripts/stage_recovered_v54.py --apply-qa
       - uses: actions/setup-node@v4
         if: matrix.name == 'MemoryMap-linux-x64'
         with:
@@ -65,6 +71,7 @@ jobs:
             echo "Intel cryptography must not depend on a conflicting dynamic OpenSSL library."
             exit 1
           fi
+      - run: python scripts/prepare_spelling.py
       - run: python -m unittest discover -s tests
       - name: Verify actual native desktop window
         if: runner.os != 'Linux' || matrix.name == 'MemoryMap-linux-x64'
@@ -80,10 +87,30 @@ jobs:
         run: |
           python -m pip install playwright==1.62.0
           python -m playwright install --with-deps chromium
-          python tests/browser/owner_v40.py
-          python tests/browser/site_v27.py
-          python tests/browser/inline_format_v45.py
-          python tests/browser/workspace_v51.py
+          failures=0
+          for suite in owner_v40 site_v27 inline_format_v45 workspace_v51 sidebar_v54 motion_v54 ui_v54; do
+            echo "::group::Browser regression: $suite"
+            if timeout 300s python "tests/browser/$suite.py"; then
+              echo "PASS: $suite"
+            else
+              echo "::error title=Browser regression failed::$suite"
+              failures=$((failures + 1))
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$failures" -ne 0 ]; then
+            echo "$failures browser regression suite(s) failed; packaging remains blocked."
+            exit 1
+          fi
+      - name: Verify V54 editor in macOS WebKit
+        if: matrix.name == 'MemoryMap-macos-arm64'
+        timeout-minutes: 8
+        env:
+          MEMORYMAP_UI_ENGINE: webkit
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install webkit
+          python tests/browser/ui_v54.py
       - name: Bake public service configuration
         env:
           XOTIRA_STATS_URL: ${{ vars.XOTIRA_STATS_URL }}
@@ -153,6 +180,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Stage recovered application runtime (QA only)
+        if: inputs.recovered_runtime
+        run: python scripts/stage_recovered_v54.py --apply-qa --android
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -168,6 +198,11 @@ jobs:
           XOTIRA_AUTH_KEY: ${{ vars.XOTIRA_AUTH_KEY }}
           XOTIRA_AUTH_SITE_URL: ${{ vars.XOTIRA_AUTH_SITE_URL }}
         run: python scripts/build_configuration.py
+      - name: Build and verify the missing Android x86_64 PDFium wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/build_android_pdf_wheel.py
+      - run: python scripts/prepare_spelling.py
       - run: python scripts/prepare_android.py
       - run: gradle -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable KVM for Android emulator
@@ -185,8 +220,20 @@ jobs:
             gradle -p android :app:connectedDebugAndroidTest ||
             { adb logcat -d -s python.stderr:V python.stdout:V TestRunner:V; exit 1; }
       - name: Verify Android release variant without publishing
-        if: github.event_name != 'push' || !inputs.upload_artifacts
+        if: inputs.recovered_runtime || github.event_name != 'push' || !inputs.upload_artifacts || (github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/v'))
         run: gradle -p android :app:assembleRelease
+      - name: Save recovered-runtime Android QA package
+        if: inputs.recovered_runtime && inputs.upload_artifacts
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/MemoryMap-android-QA.apk
+      - uses: actions/upload-artifact@v4
+        if: inputs.recovered_runtime && inputs.upload_artifacts
+        with:
+          name: MemoryMap-android-QA
+          path: out/MemoryMap-android-QA.apk
+          if-no-files-found: error
+          retention-days: 7
       - name: Sign Android distributive
         if: inputs.upload_artifacts && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:

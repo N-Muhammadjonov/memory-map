@@ -15,7 +15,7 @@ function runWorkspaceFlow(handlers = {}) {
     assert.ok(from >= 0 && to > from);
     return workspace.slice(from, to);
   };
-  const element = {setAttribute() {}, querySelector: () => ({})};
+  const element = {setAttribute() {}, querySelector: () => ({}), append() {}};
   const viewFunctions = between("function setView(view)", "function renderTabs()");
   const fileFunctions = between("async function openFile(", "async function openCanvasReference(");
   const noteFunctions = between("async function openNote(", "function jumpToHeading(");
@@ -29,7 +29,8 @@ function runWorkspaceFlow(handlers = {}) {
     state, viewer, $: () => element, document: {querySelector: () => null}, inlineMindViews: new Map(), inlineFile: null,
     dbView: {render() {}}, graph: {resize() {}, startLoop() {}},
     syncPlanningNav() {}, renderTabs() {}, renderHomeView() {}, track() {}, VIEW_FEATURES: {}, syncDetails() {}, renderMindMaps() {},
-    stopVoiceDictation() {},
+    stopVoiceDictation() {}, closeNoteNavigation() {},
+    notionEditor: {resetFontRange() {}}, syncEditingControls() {},
     async flush() { return true; }, async request() { throw new Error("Unexpected request"); },
     renderEditor(note, historyIndex) { state.note = note; if (historyIndex !== null) state.histIdx = historyIndex; },
     ...handlers,

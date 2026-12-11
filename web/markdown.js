@@ -1,6 +1,7 @@
 import {Marked} from "./vendor/marked.mjs";
 import {renderCode, renderFlowchart, renderMath} from "./note-renderers.js";
-import {readStoredInlineStyle} from "./inline-format.js";
+import {FONT_SIZE_POINTS, readStoredInlineStyle, storedFontCSS} from "./inline-format.js?v=55";
+import {readNoteLayout,applyNoteLayout} from "./notion-editor.js?v=55";
 
 const WIKI = /^(!?)\[\[([^\[\]\n|#]*?)(?:#([^\[\]\n|]*?))?(?:\\?\|([^\[\]\n]*))?\]\]/;
 const FRONTMATTER = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)^((?:---|\.\.\.)[ \t]*(?:\r?\n|$))/m;
@@ -40,7 +41,7 @@ const parser = new Marked({gfm: true, extensions: [{
 }, {
   name: "mmInlineStyle",
   level: "inline",
-  start(source) { return source.search(/<(?:span data-mm-size=|mark data-mm-hl=)/); },
+  start(source) { return source.search(/<(?:span data-mm-(?:size|color|font)=|mark data-mm-hl=|u>|sub>|sup>|strong>|em>|s>)/); },
   tokenizer(source) {
     const style = readStoredInlineStyle(source);
     if (!style) return undefined;
@@ -156,9 +157,12 @@ export function renderMarkdown(source, links) {
   const tasks = links.toggleTask ? taskOffsets(body, tokens, offset) : new Map();
   const target = document.createDocumentFragment();
   const append = (parent, tokens = []) => {
+    let layout=null;
     for (const token of tokens) {
+      const directive=token.type==="html" && token.text.match(/^<!--mm-paragraph:([%a-zA-Z0-9_.!~*'()-]+)-->\s*$/);
+      if (directive) {layout=readNoteLayout(directive[1]);continue;}
       const node = create(token);
-      if (node) parent.append(node);
+      if (node) {if(layout && node.nodeType===1 && node.matches("p,h1,h2,h3,h4,h5,h6,ol,ul,blockquote"))applyNoteLayout(node,layout);layout=null;parent.append(node);}
     }
     return parent;
   };
@@ -221,9 +225,16 @@ export function renderMarkdown(source, links) {
       case "del": return append(make("del"), token.tokens);
       case "highlight": return make("mark", token.text);
       case "mmInlineStyle": {
-        const node = make(token.style === "size" ? "span" : "mark");
-        if (token.style === "size") node.dataset.mmSize = token.value;
-        else node.dataset.hl = token.value;
+        const node = make(token.style === "semantic" && ["u","sub","sup","strong","em","s"].includes(token.value) ? token.value : token.style === "highlight" ? "mark" : "span");
+        if (token.style === "size") {
+          node.dataset.mmSize = token.value;
+          if (!FONT_SIZE_POINTS.includes(Number(token.value))) node.style.fontSize = `${token.value}pt`;
+        } else if (token.style === "highlight") {
+          node.dataset.hl = token.value;
+          if (token.value.startsWith("#")) node.style.backgroundColor = token.value;
+        }
+        else if (token.style === "color") {node.dataset.mmColor=token.value;node.style.color=token.value;}
+        else if (token.style === "font") {node.dataset.mmFont=token.value;node.style.fontFamily=storedFontCSS(token.value);}
         return append(node, token.tokens);
       }
       case "inlineTag": {
@@ -247,7 +258,7 @@ export function renderMarkdown(source, links) {
       case "hr": return make("hr");
       case "br": return make("br");
       case "escape":
-      case "html": return document.createTextNode(token.text);
+      case "html": return /^<!--mm-(?:list|bullet|paragraph):[a-zA-Z0-9%_.!~*'()-]+-->\s*$/.test(token.text) ? null : document.createTextNode(token.text);
       case "text": {
         return token.tokens?.length
           ? append(document.createDocumentFragment(), token.tokens)
@@ -290,6 +301,9 @@ export function renderMarkdown(source, links) {
       case "list": {
         const list = make(token.ordered ? "ol" : "ul");
         if (token.ordered && token.start > 1) list.start = token.start;
+        const marker=token.items[0]?.raw?.match(/^\s*(?:[-+*]|\d+[.)])\s+<!--mm-(list|bullet):([1aAiI]|outline|disc|circle|square)-->/);
+        if (marker && token.ordered && marker[1]==="list") {if(marker[2]==="outline")list.dataset.mmOutline="1";else if(/^[1aAiI]$/.test(marker[2]))list.type=marker[2];}
+        if (marker && !token.ordered && marker[1]==="bullet" && ["disc","circle","square"].includes(marker[2]))list.dataset.mmBullet=marker[2];
         for (const item of token.items) {
           const row = make("li");
           if (item.task) {
@@ -304,7 +318,14 @@ export function renderMarkdown(source, links) {
             check.addEventListener("change", () => links.toggleTask(position, check.checked));
             row.append(check);
           }
-          append(row, item.tokens);
+          if (marker && item === token.items[0]) {
+            const clean = item.text.replace(/^<!--mm-(?:list|bullet):[a-zA-Z0-9]+-->[ \t]*/, "");
+            const itemTokens = parser.lexer(clean);
+            if (!token.loose && itemTokens[0]?.type === "paragraph") {
+              append(row, itemTokens[0].tokens);
+              append(row, itemTokens.slice(1));
+            } else append(row, itemTokens);
+          } else append(row, item.tokens);
           list.append(row);
         }
         return list;

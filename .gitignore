@@ -30,3 +30,5 @@ docs/QA_EVIDENCE/
 android/.gradle/
 android/local.properties
 android/app/src/main/python/memorymap_runtime/
+
+/spell-dictionaries/

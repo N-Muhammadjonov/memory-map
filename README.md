@@ -51,3 +51,7 @@ Notes and attachments are stored locally in an encrypted vault. Back up your vau
 Use the in-app update controls or download the newest published version from [Releases](https://github.com/N-Muhammadjonov/memory-map/releases). Existing encrypted vaults stay in their usual location when updating.
 
 For bug reports and feature suggestions, use [GitHub Issues](https://github.com/N-Muhammadjonov/memory-map/issues). Include your operating system, app version, and a description of the problem. Do not include passwords, recovery keys, or private note contents.
+
+## License and ownership
+
+Copyright (c) 2026 Nurmuhammad Muhammadjonov. All rights reserved. Memory Map's original application code is proprietary; see [LICENSE](LICENSE) for authorized use and licensing conditions. Third-party components retain their respective licenses.

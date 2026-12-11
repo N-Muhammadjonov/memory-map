@@ -2,7 +2,13 @@
 const KEY = "mm-spelling";
 const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,div,summary";
 const SKIP = "br,pre,code,a,script,style,button,[hidden],[contenteditable=false],[data-mm-ref],.n-code-box";
-const normalize = word => word.toLowerCase().replaceAll("’", "'");
+const normalize = word => word.toLowerCase().replace(/[’‘ʻʼ`]/gu, "'");
+const WORD = /\p{L}+(?:['’‘ʻʼ`]\p{L}+)*/gu;
+// The offline Hunspell dictionaries decide language and spelling. Without
+// explicit name annotations, title-case and acronym tokens are left alone.
+export function checkableSpellToken(source) {
+  return /^[a-z]+(?:['’‘ʻʼ`][a-z]+)*$/.test(source);
+}
 
 function textRuns(doc) {
   const runs = [];
@@ -38,15 +44,15 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
     // Keep the token being edited unmarked, even if the user pauses or adds punctuation.
     const unfinished = cursor > 0 ? text.slice(0, cursor).search(/\S+$/u) : -1;
     let firstIndex = 0, lastIndex = 0;
-    for (const match of text.matchAll(/\b[A-Za-z]+(?:['’][A-Za-z]+)*\b/g)) {
+    for (const match of text.matchAll(WORD)) {
       const source = match[0];
       const start = match.index, end = start + source.length;
       if (completedOnly && !/^[,.!?;:…)"’”\]]*[ \u00a0]$/u.test(text.slice(end, cursor))) continue;
       if (unfinished >= 0 && end > unfinished && start <= cursor) continue;
       const before = text[start - 1] || " ";
       const after = text[end] || " ";
-      // Ignore abbreviations, identifiers, and words in other alphabets.
-      if (source.length < 2 || source.length > 64 || /^[A-Z]{2,}$/.test(source) || /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
+      if (source.length < 2 || source.length > 64 || !checkableSpellToken(source) ||
+          /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
       while (start >= nodes[firstIndex].start + nodes[firstIndex].node.length) firstIndex++;
       lastIndex = Math.max(lastIndex, firstIndex);
       while (end > nodes[lastIndex].start + nodes[lastIndex].node.length) lastIndex++;
@@ -60,8 +66,8 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
 }
 
 function matchCase(source, word) {
-  const cased = /^[A-Z]/.test(source) ? word[0].toUpperCase() + word.slice(1) : word;
-  return source.includes("’") ? cased.replaceAll("'", "’") : cased;
+  const apostrophe = source.match(/['’‘`]/u)?.[0];
+  return apostrophe ? word.replace(/['’‘ʻʼ`]/gu, apostrophe) : word;
 }
 
 function textAfterWord(block, range, length) {
@@ -104,6 +110,10 @@ function replaceWord(entry, replacement, moveCaret = true) {
     caretOffset = start + text.length;
   }
   if (moveCaret) window.getSelection().collapse(nodes.at(-1).node, caretOffset);
+  const updated = document.createRange();
+  updated.setStart(nodes[0].node, firstOffset);
+  updated.setEnd(nodes.at(-1).node, caretOffset);
+  return {...entry, source: replacement, word: normalize(replacement), range: updated};
 }
 
 export class LocalSpelling {
@@ -116,6 +126,7 @@ export class LocalSpelling {
     this.cache = new Map();
     this.marks = [];
     this.completions = new Set();
+    this.undoGeneration = 0;
     this.nativeHighlights = Boolean(globalThis.CSS?.highlights && globalThis.Highlight);
     if (!this.nativeHighlights) {
       this.overlay = document.createElement("div");
@@ -130,21 +141,32 @@ export class LocalSpelling {
     this.menu.setAttribute("role", "group");
     this.menu.setAttribute("aria-label", "Spelling suggestions");
     document.body.append(this.menu);
+    this.undoButton = document.createElement("button");
+    this.undoButton.type = "button";
+    this.undoButton.className = "spell-undo";
+    this.undoButton.hidden = true;
+    this.undoButton.addEventListener("pointerdown", event => event.preventDefault());
+    this.undoButton.addEventListener("click", () => this.undoCorrection());
+    document.body.append(this.undoButton);
 
     const reflow = event => {
       if (this.menu.contains(event.target)) return;
       this.closeMenu();
       if (this.overlay) this.paint();
+      this.paintUndo();
     };
     document.addEventListener("scroll", reflow, true);
     window.addEventListener("resize", () => {
       this.closeMenu();
       if (this.overlay) this.paint();
+      this.paintUndo();
     });
     document.addEventListener("pointerdown", event => {
       if (!this.menu.contains(event.target)) this.closeMenu();
+      if (!this.undoButton.contains(event.target) && !this.menu.contains(event.target)) this.dismissUndo();
     }, true);
     document.addEventListener("keydown", event => {
+      if (event.key === "Escape") this.dismissUndo();
       if (event.key !== "Escape" || !this.choice) return;
       const returnFocus = this.menu.contains(document.activeElement);
       this.closeMenu();
@@ -164,8 +186,16 @@ export class LocalSpelling {
     for (const element of [doc.parentElement, document.getElementById("reading-panel"), document.getElementById("workspace")]) {
       if (element) observer.observe(element, {attributes: true, attributeFilter: ["hidden"]});
     }
+    // The correction action belongs to the edit that completed the word, not
+    // to subsequent typing. beforeinput hides it before the next character is
+    // painted; input also covers browsers and editors without beforeinput.
+    doc.addEventListener("beforeinput", event => {
+      if (event.target === doc) this.dismissUndo();
+    }, true);
     doc.addEventListener("input", event => {
-      if (event.target !== doc || event.isComposing) return;
+      if (event.target !== doc) return;
+      this.dismissUndo();
+      if (event.isComposing) return;
       this.rememberCaret();
       this.schedule();
       if (event.inputType === "insertText" && (event.data === " " || event.data === "\u00a0")) {
@@ -174,6 +204,7 @@ export class LocalSpelling {
     });
     doc.addEventListener("compositionstart", event => {
       if (event.target !== doc) return;
+      this.dismissUndo();
       this.composing = true;
       this.schedule();
     });
@@ -184,6 +215,19 @@ export class LocalSpelling {
       this.schedule();
     });
     doc.addEventListener("click", event => void this.openMenu(event));
+    doc.addEventListener("keydown", event => {
+      if (event.key !== "Backspace" || !this.undo || !this.isCurrent(this.undo.entry)) return;
+      this.rememberCaret();
+      const caret = this.caret;
+      const end = this.undo.entry.range.cloneRange();
+      end.collapse(false);
+      if (!caret || caret.compareBoundaryPoints(Range.START_TO_START, end) < 0) return;
+      end.setEnd(caret.startContainer, caret.startOffset);
+      if (!/^[\u00a0 ]?$/u.test(end.toString()) || end.startContainer.parentElement?.closest(BLOCK) !==
+          caret.startContainer.parentElement?.closest(BLOCK)) return;
+      event.preventDefault();
+      this.undoCorrection();
+    });
   }
 
   rememberCaret() {
@@ -192,8 +236,16 @@ export class LocalSpelling {
       ? selection.getRangeAt(0).cloneRange() : null;
   }
 
+  dismissUndo() {
+    // Invalidate pending asynchronous notifications as well as the visible one.
+    this.undoGeneration++;
+    this.undo = null;
+    this.undoButton.hidden = true;
+  }
+
   setEnabled(on) {
     this.enabled = Boolean(on);
+    if (!this.enabled) this.dismissUndo();
     this.schedule();
   }
 
@@ -201,6 +253,7 @@ export class LocalSpelling {
     this.closeMenu();
     clearTimeout(this.timer);
     this.checking?.abort();
+    this.paintUndo();
     if (!this.enabled || !this.active() || this.composing) {
       if (!this.enabled || !this.active()) {
         this.cache.clear();
@@ -230,13 +283,17 @@ export class LocalSpelling {
     const delimiter = this.caret.cloneRange();
     delimiter.setStart(entry.range.endContainer, entry.range.endOffset);
     const textAfter = delimiter.toString().replaceAll("\u00a0", " ");
+    const generation = this.undoGeneration;
     const controller = new AbortController();
     this.completions.add(controller);
     try {
       const {correction} = await this.request({action: "complete", word: entry.word}, controller.signal);
-      if (controller.signal.aborted || !correction || !this.isCurrent(entry) ||
+      if (controller.signal.aborted || this.composing || !correction || !this.isCurrent(entry) ||
           textAfterWord(scope, entry.range, textAfter.length) !== textAfter) return;
-      replaceWord(entry, matchCase(entry.source, correction), false);
+      const corrected = replaceWord(entry, matchCase(entry.source, correction), false);
+      // A slow dictionary response may safely correct the previous token, but
+      // must not resurrect its Undo after the user has continued editing.
+      if (generation === this.undoGeneration) this.undo = {entry: corrected, original: entry.source};
       this.commit();
       this.schedule();
     } catch { /* A missed completion can still be corrected from the spelling menu. */ }
@@ -245,7 +302,7 @@ export class LocalSpelling {
 
   async refresh() {
     if (!this.enabled || !this.active() || this.composing) return;
-    const words = collectSpellWords(this.doc, this.caret);
+    const words = collectSpellWords(this.doc, this.caret, false);
     const showKnownMarks = () => {
       this.marks = words.filter(({word}) => this.cache.get(word));
       this.paint();
@@ -299,7 +356,7 @@ export class LocalSpelling {
           this.closeMenu();
           return;
         }
-        for (const word of suggestions) {
+        for (const word of new Set(suggestions)) {
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = matchCase(entry.source, word);
@@ -311,7 +368,7 @@ export class LocalSpelling {
         const below = rect.bottom + 4;
         this.menu.style.left = Math.max(4, Math.min(rect.left, innerWidth - width - 4)) + "px";
         this.menu.style.top = Math.max(4, below + height <= innerHeight - 4 ? below : rect.top - height - 4) + "px";
-        this.menu.firstElementChild.focus({preventScroll: true});
+        this.menu.firstElementChild.focus({preventScroll: true, focusVisible: false});
       } catch {
         if (this.choice === choice) this.closeMenu();
       }
@@ -330,9 +387,36 @@ export class LocalSpelling {
     this.closeMenu();
     if (!this.isCurrent(entry)) return;
     this.doc.focus({preventScroll: true});
-    replaceWord(entry, replacement);
+    this.undo = {entry: replaceWord(entry, replacement), original: entry.source};
     this.commit();
     this.schedule();
+  }
+
+  undoCorrection() {
+    const edit = this.undo;
+    this.dismissUndo();
+    if (edit && this.isCurrent(edit.entry)) {
+      this.doc.focus({preventScroll: true});
+      replaceWord(edit.entry, edit.original, false);
+      this.commit();
+      this.rememberCaret();
+    }
+    this.schedule();
+  }
+
+  paintUndo() {
+    if (!this.undo || !this.isCurrent(this.undo.entry)) this.undo = null;
+    const rect = this.undo?.entry.range.getBoundingClientRect();
+    const clip = this.doc.closest(".note-page")?.getBoundingClientRect();
+    this.undoButton.hidden = !rect || !rect.width || rect.bottom > (clip?.bottom ?? innerHeight) || rect.top < (clip?.top ?? 0);
+    if (this.undoButton.hidden) return;
+    const title = `Undo correction to ${this.undo.entry.source}`;
+    this.undoButton.textContent = "↶ Undo";
+    this.undoButton.setAttribute("aria-label", title);
+    this.undoButton.title = title;
+    const width = this.undoButton.offsetWidth, height = this.undoButton.offsetHeight;
+    this.undoButton.style.left = Math.max(4, Math.min(rect.left, innerWidth - width - 4)) + "px";
+    this.undoButton.style.top = Math.max(4, rect.top - height - 3) + "px";
   }
 
   paint() {
