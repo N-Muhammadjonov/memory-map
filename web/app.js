@@ -2188,7 +2188,7 @@ function imageControl(file, label, slot) {
     state.imageUrls.set(file.id, entry);
   }
   const setImg = url => { if (url) image.src = url; };
-  const editable = editableAttachmentNote() && !notionEditor.readOnly && !state.sourceMode;
+  const editable = state.unlocked && !state.trash && !notionEditor.readOnly && !state.sourceMode;
   const host = createNoteImage(image, slot, {
     editable, label: t,
     edit: () => void run(async () => {

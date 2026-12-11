@@ -8,7 +8,26 @@ const web = path.resolve(__dirname, "../../web");
 const screen = {width: 920, height: 640};
 const image = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1800" height="1150"%3E%3Crect width="1800" height="1150" fill="white"/%3E%3C/svg%3E';
 const types = {".css":"text/css", ".js":"text/javascript", ".mjs":"text/javascript", ".html":"text/html"};
-const html = '<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><link rel=stylesheet href="/styles.css"><main id=notion-editor></main><div id=slash hidden></div><div id=bubble hidden></div>';
+const html = `<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/styles.css">
+<div id="note-ribbon" hidden>
+  <div class="note-format-ribbon">
+    <select id="material-font"><option value="default">Default</option></select>
+    <select id="font-size-select"></select>
+    <button data-note-format="highlight"></button>
+    <button data-note-format="insertUnorderedList"></button>
+    <button data-note-format="insertOrderedList"></button>
+    <button data-note-format="wordMarks"></button>
+    <input id="material-color" type="color">
+    <div id="material-text-palette"></div>
+    <div id="material-saved-styles"></div>
+    <input id="material-style-name">
+    <div id="material-style-status"></div>
+  </div>
+</div>
+<main id="notion-editor"></main><div id="slash" hidden></div><div id="bubble" hidden></div>`;
 const address = "https://memorymap-fixture.test/";
 async function routeFixture(page) {
   await page.route("https://memorymap-fixture.test/**", async route => {
@@ -89,7 +108,8 @@ async function checkDesktop(browser, address) {
     const saved = window.editor.getValue();
     window.editor.setValue(saved);
   });
-  await stage.waitFor();
+  await stage.locator("img").evaluate(img => img.decode());
+  await page.locator(".mm-note-image.image-ready").waitFor();
   assert.equal(await area.getAttribute("data-img-turns"), "1");
   assert.equal(Math.round((await stage.boundingBox()).width), Math.round(resized.width));
   await stage.locator(".mm-image-surface").click();
