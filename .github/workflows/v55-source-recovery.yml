@@ -1,37 +1,57 @@
-name: Transfer V54 source recovery candidate for review
+name: Independently recover V54 Python control flow
 on:
   push:
     branches: ["qa/v55-source-recovery"]
 permissions:
-  actions: read
   contents: read
 jobs:
-  transfer:
+  source:
     runs-on: ubuntu-latest
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [document_edit, note_export, pdf_content, word_objects, word_3d, pdf_forms, app]
+    env:
+      MODULE: ${{ matrix.module }}
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      OMP_NUM_THREADS: "2"
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
-          name: v54-python-source-candidates
-          path: candidates
-          run-id: 48702187904
-          github-token: ${{ github.token }}
-      - name: Transfer candidate archive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU decompiler locally
+        run: |
+          python -m pip install --disable-pip-version-check --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install --disable-pip-version-check uv "git+https://github.com/syssec-utd/pylingual.git@11a1516d84a6c2aa71ec23fbd11e4b99dc8c4a86"
+          uv python install 3.12
+      - name: Recover and recompile the selected module
         run: |
           python - <<'PY'
-          from base64 import b64encode
-          from hashlib import sha256
-          from io import BytesIO
+          import hashlib, json, os
           from pathlib import Path
-          from zipfile import ZipFile, ZIP_DEFLATED
+          from zipfile import ZipFile
 
-          target = BytesIO()
-          with ZipFile(target, 'w', compression=ZIP_DEFLATED) as archive:
-              for file in sorted(Path('candidates').iterdir()):
-                  if file.suffix in ('.py', '.log') and file.is_file():
-                      archive.writestr(file.name, file.read_bytes())
-          raw = target.getvalue()
-          payload = b64encode(raw).decode('ascii')
-          print('MM_SOURCE_SHA256', sha256(raw).hexdigest())
-          for n, offset in enumerate(range(0, len(payload), 2200)):
-              print('MM_SOURCE_PART', n, payload[offset:offset+2200])
+          root = Path('runtime-recovery')
+          name = os.environ['MODULE'] + '.pyc'
+          manifest = json.loads((root / 'manifest.json').read_bytes())
+          archive_path = root / 'v54-runtime.zip'
+          assert hashlib.sha256(archive_path.read_bytes()).hexdigest() == '8e16c9033da53b7946c91bc4a5f4083e31a14daf9c723ef28e7eb6f0cefa44a1'
+          with ZipFile(archive_path) as archive:
+              data = archive.read(name)
+          assert hashlib.sha256(data).hexdigest() == manifest['files'][name]
+          Path(name).write_bytes(data)
           PY
+          mkdir -p recovered-source
+          pylingual --trust-lnotab --top-k 2 -v 3.12 -o recovered-source "$MODULE.pyc"
+          find recovered-source -maxdepth 1 -type f -print
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: independently-recovered-${{ matrix.module }}
+          path: recovered-source/
+          if-no-files-found: ignore
+          retention-days: 1
