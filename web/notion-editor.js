@@ -1,5 +1,5 @@
 import {createNoteCaret} from "./note-caret.js";
-import {htmlForNotePaste, noteSelectionClipboard} from "./note-clipboard.js";
+import {htmlForNotePaste, insertRichNotePaste, noteSelectionClipboard} from "./note-clipboard.js";
 import {imageLayout, imageLayoutSuffix} from "./note-image.js";
 import {parseCalculationText} from "./folder.js";
 import {calculationCardHtml,copyCalculation} from "./folder.js";
@@ -319,6 +319,7 @@ export function inlineMdToHtml(md) {
   return restore(s, slots.length);
 }
 
+const IMAGE_LINE = /^!\[([^\]]*)\]\((attachment:[0-9a-f]{32})\)(?:[ \t]+<!--mm-image:(\d{1,4}):([0-3])-->)?\s*$/;
 const MIND_MAP_LINK = /^\[Mind map\]\(attachment:([0-9a-f]{32}) "Mind map"\)\s*$/;
 const ATTACHMENT_BLOCK = /^\[([^\]\n]+)\]\(attachment:([0-9a-f]{32})\)\s*$/;
 const MODULE_LINE = /^\[(Calendar|Roadmap|Database|Vault tasks|Focus timer|Flashcard study)\]\(mm-module:(calendar|roadmap|database|tasks|timer|study)(?::([0-9a-f]{32}|\d{4}-\d{2}-\d{2}))?\)\s*$/;
@@ -612,7 +613,7 @@ export function markdownToDocHtml(markdown) {
     }
 
     // Standalone attachment image
-    const imgMatch = line.match(/^!\[([^\]]*)\]\((attachment:[0-9a-f]{32})\)(?:[ \t]+<!--mm-image:(\d{1,4}):([0-3])-->)?\s*$/);
+    const imgMatch = line.match(IMAGE_LINE);
     if (imgMatch) {
       const layout = imageLayout(imgMatch[3], imgMatch[4]);
       push(`<div class="n-img-slot" contenteditable="false" data-img-src="${escapeHtml(imgMatch[2])}" data-img-alt="${escapeHtml(imgMatch[1])}" data-img-width="${layout.width}" data-img-turns="${layout.turns}"></div>`);
@@ -643,7 +644,7 @@ export function markdownToDocHtml(markdown) {
       !NOTE_LAYOUT_MARK.test(lines[i]) &&
       !MIND_MAP_LINK.test(lines[i]) &&
       !ATTACHMENT_BLOCK.test(lines[i]) &&
-      !/^!\[[^\]]*\]\(attachment:[0-9a-f]{32}\)\s*$/.test(lines[i]) &&
+      !IMAGE_LINE.test(lines[i]) &&
       !/^(?:`{3,}|~{3,}|\$\$| {0,3}#{1,6}\s|>|---+|\*\*\*+|___+|<details|\s*[-+*]\s+|\s*\d+[.)]\s+)/i.test(lines[i]) &&
       !(lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
     ) {
@@ -1066,9 +1067,8 @@ export class NotionEditor {
         return;
       }
       const formatted = htmlForNotePaste(e.clipboardData.getData("text/html"), this.doc.ownerDocument);
-      if (formatted && this.doc.contains(anchorEl)) {
+      if (formatted && insertRichNotePaste(this.doc, sel, formatted)) {
         e.preventDefault();
-        document.execCommand("insertHTML", false, formatted);
         applyStoredInlineAppearance(this.doc);
         for (const block of this.doc.querySelectorAll(":scope > [data-mm-paragraph]")) applyNoteLayout(block, readNoteLayout(block.dataset.mmParagraph));
         this.emit();
@@ -1939,7 +1939,7 @@ export class NotionEditor {
     }
     // The note view settings do not rewrite the document; keep them separate from stored paragraph formatting.
     const zoom=document.getElementById("note-view-zoom");
-    const applyZoom=()=>{const scale=Math.max(.75,Math.min(2,Number(zoom.value)||1));this.doc.style.zoom=scale;try{localStorage.setItem("memorymap-note-zoom",String(scale));}catch{}};
+    const applyZoom=()=>{const scale=Math.max(.75,Math.min(2,Number(zoom.value)||1));this.doc.style.zoom=scale;this.syncEmptyCaret();try{localStorage.setItem("memorymap-note-zoom",String(scale));}catch{}};
     if (zoom) {try{const saved=localStorage.getItem("memorymap-note-zoom");if([...zoom.options].some(o=>o.value===saved))zoom.value=saved;}catch{} applyZoom();zoom.addEventListener("change",applyZoom);}
     for (const control of document.querySelectorAll("[data-note-view-toggle]")) {
       const name=control.dataset.noteViewToggle,apply=on=>{this.doc.classList.toggle(`note-view-${name}`,on);control.setAttribute("aria-pressed",String(on));};
@@ -2693,6 +2693,7 @@ export class NotionEditor {
     const li = (anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor)?.closest("li");
     const element = anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor;
     if (!element || !this.doc.contains(element) || element.closest("[contenteditable='false'],input,textarea,select,button")) {
+      this.visualCaret.clear();
       this.setEmptyCaret(null); return;
     }
     // A checklist's flex row is not its editable text surface. Mark the span, not the checkbox or list.

@@ -139,3 +139,124 @@ export function noteSelectionClipboard(root, range) {
   }
   return result.innerHTML;
 }
+
+const PARAGRAPH = "p,div,h1,h2,h3,h4,h5,h6,blockquote";
+const LINE = "p,h1,h2,h3,h4,h5,h6,blockquote,li,td,th,summary,.n-toggle-inner,.n-todo > span";
+const isBlock = node => node.nodeType === 1 && BLOCKS.has(node.tagName) && node.tagName !== "BR";
+
+function pasteBlocks(fragment, doc) {
+  const output = doc.createDocumentFragment();
+  let paragraph = null;
+  function append(node) {
+    if (node.nodeType === 1 && node.tagName === "DIV" && [...node.childNodes].some(isBlock)) {
+      [...node.childNodes].forEach(append);
+      paragraph = null;
+    } else if (isBlock(node)) {
+      paragraph = null;
+      if (node.tagName === "DIV") {
+        const p = doc.createElement("p");
+        if (node.dataset.mmParagraph) p.dataset.mmParagraph = node.dataset.mmParagraph;
+        p.append(...node.childNodes);
+        output.append(p);
+      } else output.append(node);
+    } else if (paragraph || node.nodeType !== 3 || node.data.trim()) {
+      if (!paragraph) {
+        paragraph = doc.createElement("p");
+        output.append(paragraph);
+      }
+      paragraph.append(node);
+    }
+  }
+  [...fragment.childNodes].forEach(append);
+  return output;
+}
+
+function flattenBlocksInLine(fragment, doc) {
+  const result = doc.createDocumentFragment();
+  let separated = false;
+  const append = node => {
+    if (isBlock(node)) {
+      if (result.lastChild) separated = true;
+      [...node.childNodes].forEach(append);
+      if (result.lastChild) separated = true;
+    } else if (node.nodeType !== 3 || node.data.trim() || !separated) {
+      if (separated && result.lastChild?.nodeName !== "BR") result.append(doc.createElement("br"));
+      separated = false;
+      result.append(node);
+    }
+  };
+  [...fragment.childNodes].forEach(append);
+  return result;
+}
+
+export function insertRichNotePaste(root, selection, html) {
+  if (!selection?.rangeCount) return false;
+  const range = selection.getRangeAt(0);
+  const {ownerDocument: doc} = root;
+  const elementAt = node => node.nodeType === 3 ? node.parentElement : node;
+  if (![range.startContainer, range.endContainer].every(node =>
+    root.contains(node) && !elementAt(node).closest('[contenteditable="false"],input,textarea,button'))) return false;
+  const template = doc.createElement("template");
+  template.innerHTML = html;
+  let fragment = template.content;
+  const sole = fragment.childNodes.length === 1 ? fragment.firstElementChild : null;
+  const initialLine = elementAt(range.startContainer).closest(LINE);
+  if (sole?.matches("p,div") && !sole.dataset.mmParagraph && initialLine && root.contains(initialLine) && initialLine !== root &&
+      ![...sole.childNodes].some(isBlock)) {
+    fragment = doc.createDocumentFragment();
+    fragment.append(...sole.childNodes);
+  }
+  let blocks = [...fragment.childNodes].some(isBlock);
+  range.deleteContents();
+  const point = elementAt(range.startContainer);
+  const line = point.closest(LINE);
+  const usableLine = line && line !== root && root.contains(line);
+  const splitBlock = usableLine && line.parentElement === root && line.matches(PARAGRAPH);
+  if (blocks && usableLine && !splitBlock) {
+    fragment = flattenBlocksInLine(fragment, doc);
+    blocks = false;
+  }
+  if (usableLine) {
+    const suffix = doc.createRange();
+    suffix.setStart(range.startContainer, range.startOffset);
+    suffix.setEnd(line, line.childNodes.length);
+    const trailing = suffix.extractContents();
+    if (!trailing.textContent && trailing.childNodes.length === 1 && trailing.firstChild.nodeName === "BR") {
+      trailing.firstChild.remove();
+    }
+    if (blocks) {
+      const batch = pasteBlocks(fragment, doc);
+      const last = batch.lastElementChild;
+      const continuation = line.cloneNode(false);
+      continuation.removeAttribute("data-empty-caret");
+      continuation.removeAttribute("data-empty-caret-align");
+      line.after(batch);
+      if (!line.textContent && !line.querySelector("img,input,[contenteditable=false]")) line.remove();
+      if (trailing.textContent || trailing.querySelector("br,img,input,[contenteditable=false]")) {
+        continuation.append(trailing);
+        last.after(continuation);
+      }
+      if (last.matches(PARAGRAPH)) {
+        range.selectNodeContents(last);
+        range.collapse(false);
+      } else range.setStartAfter(last);
+    } else {
+      const last = fragment.lastChild;
+      line.append(fragment, trailing);
+      if (last) range.setStartAfter(last);
+    }
+  } else {
+    const batch = pasteBlocks(fragment, doc);
+    const last = batch.lastElementChild;
+    if (!last) return false;
+    if (range.startContainer === root) range.insertNode(batch);
+    else {
+      let direct = point;
+      while (direct.parentElement && direct.parentElement !== root) direct = direct.parentElement;
+      direct.after(batch);
+    }
+    range.setStartAfter(last);
+  }
+  range.collapse(true);
+  return true;
+}

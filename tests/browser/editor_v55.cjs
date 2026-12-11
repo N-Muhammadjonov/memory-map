@@ -152,10 +152,11 @@ async function checkEditing(browser, address) {
     const saved = editor.getValue();
     editor.setValue(saved);
     const word = [...editor.doc.querySelectorAll("u")].find(node => node.textContent === "bright");
-    if (!word) return {saved, content:editor.doc.innerHTML, sanitized:htmlForNotePaste(data.getData("text/html"), document)};
+    if (!word?.closest("mark")) return {saved, content:editor.doc.innerHTML, sanitized:htmlForNotePaste(data.getData("text/html"), document)};
     const color = getComputedStyle(word).color, size = getComputedStyle(word).fontSize, font = getComputedStyle(word).fontFamily;
     const bg = getComputedStyle(word.closest("mark")).backgroundColor;
-    selection.setBaseAndExtent(word.firstChild,1,word.firstChild,5);
+    const wordText = document.createTreeWalker(word, NodeFilter.SHOW_TEXT).nextNode();
+    selection.setBaseAndExtent(wordText,1,wordText,5);
     const output = new DataTransfer();
     editor.doc.dispatchEvent(new ClipboardEvent("copy", {clipboardData:output,cancelable:true,bubbles:true}));
     const copy = output.getData("text/html"), plain = output.getData("text/plain");
@@ -167,7 +168,21 @@ async function checkEditing(browser, address) {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       sizes.push(document.querySelector(".mm-note-caret").getBoundingClientRect().height);
     }
-    return {saved, color, size, font, bg, copy, plain, sizes, fail:window.fail || 0};
+    editor.setValue('<span data-mm-size="14">One two tail</span>');
+    editor.doc.focus();
+    const existing = editor.doc.querySelector("[data-mm-size]").firstChild;
+    selection.setBaseAndExtent(existing,4,existing,7);
+    const multiline = new DataTransfer();
+    multiline.setData("text/plain","Red line\nOne item");
+    multiline.setData("text/html", '<div><p style="text-align:center;color:#ac2020">Red line</p><ul><li><em>One item</em></li></ul></div>');
+    editor.doc.dispatchEvent(new ClipboardEvent("paste", {clipboardData:multiline,cancelable:true,bubbles:true}));
+    const blocks = [...editor.doc.children].map(block => [block.tagName, block.textContent.trim()]);
+    const formattedBlocks = editor.getValue();
+    editor.undo();
+    const undo = editor.doc.textContent;
+    editor.redo();
+    const redo = editor.getValue();
+    return {saved, color, size, font, bg, copy, plain, sizes, blocks, formattedBlocks, undo, redo, fail:window.fail || 0};
   });
   assert.match(result.saved, /data-mm-size="13\.25"/, JSON.stringify(result));
   assert.match(result.saved, /data-mm-font="Cambria"/);
@@ -180,6 +195,11 @@ async function checkEditing(browser, address) {
   assert.equal(result.plain, "righ");
   assert.match(result.copy, /Cambria/);
   assert.match(result.copy, /#75e291/);
+  assert.deepEqual(result.blocks, [["P","One"],["P","Red line"],["UL","One item"],["P","tail"]]);
+  assert.match(result.formattedBlocks, /data-mm-color="#ac2020"/);
+  assert.match(result.formattedBlocks, /mm-paragraph/);
+  assert.equal(result.undo, "One two tail");
+  assert.equal(result.redo, result.formattedBlocks);
   assert.equal(result.fail, 0);
   assert(result.sizes[0] > 10);
   assert.equal(result.sizes[0], result.sizes[1]);

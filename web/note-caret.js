@@ -32,15 +32,24 @@ export function createNoteCaret(root, container) {
       return;
     }
     const style = win.getComputedStyle(element);
-    const height = parseFloat(style.fontSize);
-    const rect = range.getBoundingClientRect();
+    const zoom = parseFloat(win.getComputedStyle(root).zoom) || 1;
+    const height = parseFloat(style.fontSize) * zoom;
+    let rect = range.getBoundingClientRect(), x = rect.left;
+    if (!rect.height && anchor.nodeType === 3 && anchor.length) {
+      const index = range.startOffset, previous = index === anchor.length;
+      const probe = range.cloneRange();
+      probe.setStart(anchor, previous ? index - 1 : index);
+      probe.setEnd(anchor, previous ? index : index + 1);
+      rect = probe.getBoundingClientRect();
+      x = previous === (style.direction === "rtl") ? rect.left : rect.right;
+    }
     const area = container.getBoundingClientRect(), bounds = root.getBoundingClientRect();
-    if (!(height > 0 && rect.height > 0) || !bounds.height || rect.left < bounds.left - 2 || rect.left > bounds.right + 2 ||
+    if (!(height > 0 && rect.height > 0) || !bounds.height || x < bounds.left - 2 || x > bounds.right + 2 ||
         rect.bottom < bounds.top || rect.top > bounds.bottom) {
       clear();
       return;
     }
-    cursor.style.left = `${rect.left - area.left - container.clientLeft + container.scrollLeft}px`;
+    cursor.style.left = `${x - area.left - container.clientLeft + container.scrollLeft}px`;
     cursor.style.top = `${rect.top + (rect.height - height) / 2 - area.top - container.clientTop + container.scrollTop}px`;
     cursor.style.height = `${height}px`;
     if (hidden || target !== anchor || offset !== range.startOffset) {
