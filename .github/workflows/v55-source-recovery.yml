@@ -28,6 +28,33 @@ jobs:
           python -m pip install --disable-pip-version-check --index-url https://download.pytorch.org/whl/cpu torch
           python -m pip install --disable-pip-version-check uv "git+https://github.com/syssec-utd/pylingual.git@11a1516d84a6c2aa71ec23fbd11e4b99dc8c4a86"
           uv python install 3.12
+          python - <<'PY'
+          from pathlib import Path
+          import sysconfig
+
+          p = Path(sysconfig.get_paths()["purelib"]) / "pylingual/editable_bytecode/PYCFile.py"
+          s = p.read_text()
+          lookup = "from xdis.load import load_module_from_file_object, load_module"
+          assert s.count(lookup) == 1
+          s = s.replace(lookup, """import importlib.util
+          import marshal
+          import struct
+          import sys
+
+
+          def load_module_from_file_object(file):
+              data = file.read()
+              assert sys.version_info[:2] == (3, 12) and data[:4] == importlib.util.MAGIC_NUMBER
+              flags, timestamp, size = struct.unpack_from("<III", data, 4)
+              return ((3, 12), timestamp, int.from_bytes(data[:2], "little"), marshal.loads(data[16:]), False, size, None, {})
+
+
+          def load_module(path):
+              with open(path, "rb") as file:
+                  return load_module_from_file_object(file)
+          """)
+          p.write_text(s)
+          PY
       - name: Recover and recompile the selected module
         run: |
           python - <<'PY'
@@ -48,6 +75,7 @@ jobs:
           mkdir -p recovered-source
           pylingual --trust-lnotab --top-k 2 -v 3.12 -o recovered-source "$MODULE.pyc"
           find recovered-source -maxdepth 1 -type f -print
+          test -n "$(find recovered-source -type f -name '*.py' -print -quit)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
