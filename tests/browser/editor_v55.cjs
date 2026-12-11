@@ -12,11 +12,13 @@ const html = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/styles.css">
-<div id="note-ribbon" hidden>
+<input id="fixture-tags" aria-label="Tags"><div id="note-ribbon" hidden>
   <div class="note-format-ribbon">
     <select id="material-font"><option value="default">Default</option></select>
     <select id="font-size-select"></select>
     <button data-note-format="highlight"></button>
+    <button data-note-format="bold">Bold</button>
+    <button data-note-format="italic">Italic</button>
     <button data-note-format="insertUnorderedList"></button>
     <button data-note-format="insertOrderedList"></button>
     <button data-note-format="wordMarks"></button>
@@ -207,6 +209,51 @@ async function checkEditing(browser, address) {
   await page.close();
 }
 
+async function checkRibbonFocus(browser, address) {
+  const {page, errors} = await start(browser, address);
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await page.evaluate(() => {
+    const editor = window.editor;
+    document.querySelector("#note-ribbon").hidden = false;
+    editor.setValue("TO MAKE PROGRESS\n\n- First bullet\n- Second bullet");
+    editor.doc.focus();
+    const text = editor.doc.querySelectorAll("li")[1].firstChild;
+    document.getSelection().setBaseAndExtent(text, 0, text, 6);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  // Clicking a metadata field can remove the native selection in WebKit.
+  await page.locator("#fixture-tags").fill("ielts");
+  await page.evaluate(() => document.getSelection().removeAllRanges());
+  await page.locator('[data-note-format="bold"]').click();
+  assert.equal(await page.locator(".notion-doc li strong").textContent(), "Second");
+  assert(await page.locator(".notion-doc").evaluate(doc => doc === document.activeElement));
+
+  await page.evaluate(() => {
+    const list = document.querySelector(".notion-doc ul");
+    document.getSelection().collapse(list, 1);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  const cursor = page.locator(".mm-note-caret");
+  await cursor.waitFor({state:"visible"});
+  await page.waitForTimeout(680);
+  assert.equal(await cursor.evaluate(el => getComputedStyle(el).opacity), "1");
+  await page.keyboard.type("New ");
+  assert.match(await page.locator(".notion-doc li").nth(1).textContent(), /^New Second bullet$/);
+
+  // A fresh note must not be formatted using the selection from the previous note.
+  await page.evaluate(() => {
+    const editor = window.editor;
+    document.querySelector("#fixture-tags").focus();
+    editor.setValue("Fresh paragraph", true);
+    document.getSelection().removeAllRanges();
+  });
+  await page.locator('[data-note-format="italic"]').click();
+  assert.equal(await page.locator(".notion-doc em").count(), 0);
+  assert.equal(await page.locator(".notion-doc").textContent(), "Fresh paragraph");
+  assert.deepEqual(errors, []);
+  await page.close();
+}
+
 async function checkGraph(browser, address) {
   const page = await browser.newPage();
   await routeFixture(page);
@@ -230,7 +277,7 @@ async function checkGraph(browser, address) {
   const engine = process.env.MEMORYMAP_UI_ENGINE || "chromium";
   const browser = await browsers[engine].launch({headless:true, ...(process.env.MEMORYMAP_BROWSER_PATH ? {executablePath:process.env.MEMORYMAP_BROWSER_PATH} : {})});
   try {
-    for (const check of [checkGraph, checkDesktop, checkTouch, checkEditing]) {
+    for (const check of [checkGraph, checkDesktop, checkTouch, checkEditing, checkRibbonFocus]) {
       await check(browser, address);
       console.log(engine, check.name, "passed");
     }

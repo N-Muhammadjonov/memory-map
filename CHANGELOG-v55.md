@@ -4,7 +4,8 @@
 - In-note images start at a size that fits the editor. Resize from any corner and rotate with the lower-left control. Hover to show the controls on desktop. Tap once to show them on touchscreens. Double-click or double-tap to enter the image editor.
 - A note saves the image's display size and rotation. The attachment still contains the original image.
 - The image editor uses the same undo and redo icons as the note editor.
-- The note editor keeps the typing cursor consistent and preserves supported rich text when pasted.
+- The note editor keeps the typing cursor visible, including at list boundaries. The formatting toolbar remembers the note selection after a metadata field takes focus.
+- Rich-text paste preserves supported fonts, sizes, text colors, highlights and paragraph styles.
 - The offline spelling checker uses [Spylls](https://github.com/zverok/spylls), [SCOWL English dictionaries](https://github.com/wooorm/dictionaries/tree/main/dictionaries/en-GB), and the [Uzbek Hunspell dictionary](https://github.com/u2b3k/uz-hunspell). Latin-script English and Uzbek can share a note. The checker leaves capitalized name candidates and acronyms alone.
 
 ## Source build

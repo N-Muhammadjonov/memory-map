@@ -40,10 +40,7 @@ def run_window(url: str, *, loaded: Callable | None = None, prepare_close: Close
         if sys.platform.startswith("linux"):
             _run_qt(url, origin, loaded, prepare_close, on_handoff_ready)
         else:
-            if print_source is None:
-                _run_platform_webview(url, loaded, prepare_close, on_handoff_ready)
-            else:
-                _run_platform_webview(url, loaded, prepare_close, on_handoff_ready, print_source)
+            _run_platform_webview(url, loaded, prepare_close, on_handoff_ready, print_source)
     except NativeWindowError:
         raise
     except ImportError as exc:

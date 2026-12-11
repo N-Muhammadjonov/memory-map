@@ -2783,3 +2783,7 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 .notion-doc.has-note-caret { caret-color:transparent; }
 .mm-note-caret{position:absolute;width:1.5px;background:var(--text);z-index:2;pointer-events:none;animation:empty-caret-blink 1s steps(1,end) infinite;}
 @media (prefers-reduced-motion:reduce){.mm-note-caret{animation:none;}}
+
+/* Keep the insertion point visible throughout a focused editing session. */
+.notion-doc:focus [data-empty-caret]::after,
+.mm-note-caret { animation: none; }

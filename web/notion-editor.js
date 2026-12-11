@@ -1012,7 +1012,23 @@ export class NotionEditor {
       else this.placeCaretAtStart(slot.nextElementSibling);
     });
 
-    this.doc.addEventListener("focus", () => this.syncEmptyCaret());
+    this.doc.addEventListener("focus", () => {
+      this.syncEmptyCaret();
+      // WebKit can focus the editing host before it creates a usable text selection.
+      requestAnimationFrame(() => {
+        if (this.readOnly || this.composing || document.activeElement !== this.doc) return;
+        const selection = document.getSelection();
+        if (!this.containsTextSelection(selection)) {
+          const range = this.restoreNoteRange?.() || this.firstTextRange();
+          if (range) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+        }
+        this.syncEmptyCaret();
+        this.syncRibbonState?.();
+      });
+    });
     this.doc.addEventListener("blur", () => { this.visualCaret.clear(); this.setEmptyCaret(null); });
     this.doc.addEventListener("focusout", e => {
       if (this.readOnly || this.doc.contains(e.relatedTarget)) return;
@@ -1519,14 +1535,21 @@ export class NotionEditor {
         if (menu.contains(document.activeElement)) menu.querySelector("summary").focus();
       }
     }, true);
-    let fontRange = null, fontTarget = null;
+    let fontRange = null, fontTarget = null, noteRange = null;
+    const selectionFits = (root, range) => Boolean(root?.isConnected && range &&
+      root.contains(range.startContainer) && root.contains(range.endContainer) &&
+      root.getClientRects().length);
+    const noteIsTarget = () => !this.readOnly && !this.composing && this.doc.isContentEditable &&
+      this.doc.getClientRects().length && !document.getElementById("note-ribbon").hasAttribute("data-document-focused");
+    this.restoreNoteRange = () => selectionFits(this.doc, noteRange) ? noteRange.cloneRange() : null;
     const formattingRoot = selection => {
       if (!selection?.rangeCount) return null;
       const material = materialRoot(selection.anchorNode);
       const root = material || this.doc;
       if (material?.contentEditable !== "true" && root !== this.doc) return null;
       if (root === this.doc && (this.readOnly || materialRoot(selection.focusNode))) return null;
-      return root.contains(selection.anchorNode) && root.contains(selection.focusNode) ? root : null;
+      if (!selectionFits(root, selection.getRangeAt(0))) return null;
+      return root !== this.doc || this.containsTextSelection(selection) ? root : null;
     };
     const inEditorChrome = node => node?.closest("#note-ribbon, #editor-format-file, #bubble-bar");
     const familyPick = document.getElementById("material-font");
@@ -1548,11 +1571,12 @@ export class NotionEditor {
         finishFormat(root);
       }
     });
-    const rangeValid = (root,range) => Boolean(root?.isConnected && range && root.contains(range.startContainer) && root.contains(range.endContainer));
+    const activeIn = root => root && (document.activeElement === root || root.contains(document.activeElement));
     const getRange = () => {
-      const sel=window.getSelection(),live=formattingRoot(sel);
-      if (live && !inEditorChrome(document.activeElement) && (document.activeElement===live || live.contains(document.activeElement))) return {root:live,range:sel.getRangeAt(0)};
-      if (inEditorChrome(document.activeElement) && rangeValid(fontTarget,fontRange)) return {root:fontTarget,range:fontRange};
+      const selection = document.getSelection(), live = formattingRoot(selection);
+      if (activeIn(live)) return {root:live, range:selection.getRangeAt(0)};
+      if (inEditorChrome(document.activeElement) && selectionFits(fontTarget,fontRange)) return {root:fontTarget,range:fontRange};
+      if (noteIsTarget() && selectionFits(this.doc, noteRange)) return {root:this.doc, range:noteRange};
       return {root:null,range:null};
     };
     const selectedParagraphs=(root,range)=>{
@@ -1605,8 +1629,14 @@ export class NotionEditor {
     };
     const captureFontRange = () => {
       const selection=window.getSelection(),root=formattingRoot(selection);
-      if (root && (document.activeElement===root || root.contains(document.activeElement))) {fontTarget=root;fontRange=selection.getRangeAt(0).cloneRange();}
-      else if (!inEditorChrome(document.activeElement)){fontTarget=null;fontRange=null;}
+      if (activeIn(root)) {
+        fontTarget = root;
+        fontRange = selection.getRangeAt(0).cloneRange();
+        if (root === this.doc) noteRange = fontRange.cloneRange();
+      } else if (!inEditorChrome(document.activeElement)) {
+        fontTarget = null;
+        fontRange = null;
+      }
       syncRibbon();
     };
     const syncFontSize = (root,range) => {
@@ -1620,7 +1650,12 @@ export class NotionEditor {
     };
     const syncRibbon = () => {const {root,range}=getRange();syncWordTools(root,range);syncFontSize(root,range);};
     this.syncFontSize=syncFontSize;this.syncRibbonState=syncRibbon;
-    this.resetFontRange=()=>{fontRange=null;fontTarget=null;syncWordTools(null,null);syncFontSize(null,null);};
+    this.resetFontRange = (resetNote = false) => {
+      fontRange = null;
+      fontTarget = null;
+      if (resetNote) noteRange = null;
+      syncRibbon();
+    };
     document.addEventListener("selectionchange",()=>{if(!inEditorChrome(document.activeElement))captureFontRange();else syncRibbon();});
     document.addEventListener("focusin",event=>{if(!inEditorChrome(event.target)&&!this.doc.contains(event.target)&&!materialRoot(event.target))this.resetFontRange();else syncRibbon();});
     document.getElementById("note-ribbon").addEventListener("pointerdown",event=>{if(!inEditorChrome(document.activeElement))captureFontRange();},true);
@@ -1630,13 +1665,20 @@ export class NotionEditor {
       captureFontRange();syncRibbon();
     };
     const restoreRibbonSelection = () => {
-      const selection=window.getSelection();
-      if (inEditorChrome(document.activeElement) && rangeValid(fontTarget,fontRange)) {
-        const range=fontRange.cloneRange(),target=fontTarget;
-        target.focus({preventScroll:true});selection.removeAllRanges();selection.addRange(range);
-      }
-      const root=formattingRoot(selection);
-      return {selection,root:root&&(document.activeElement===root||root.contains(document.activeElement))?root:null};
+      const selection = document.getSelection();
+      if (this.composing || document.querySelector("dialog[open]")) return {selection, root:null};
+      const live = formattingRoot(selection);
+      if (activeIn(live)) return {selection, root:live};
+      const material = inEditorChrome(document.activeElement) && fontTarget !== this.doc &&
+        fontTarget?.isContentEditable && selectionFits(fontTarget, fontRange);
+      const root = material ? fontTarget : noteIsTarget() ? this.doc : null;
+      const range = material ? fontRange.cloneRange() : root ? this.restoreNoteRange() || this.firstTextRange() : null;
+      if (!root || !range) return {selection, root:null};
+      root.focus({preventScroll:true});
+      selection.removeAllRanges();
+      selection.addRange(range);
+      this.syncEmptyCaret();
+      return {selection, root:activeIn(root) ? formattingRoot(selection) : null};
     };
     const wordParagraphCommand = (root, selection, command, value, scope = ribbon) => {
       const range = selection.getRangeAt(0);
@@ -2399,7 +2441,7 @@ export class NotionEditor {
     this.bubbleRange = null;
     this.lastInsertRange = null;
     this.lastHighlightSpace = null;
-    this.resetFontRange?.();
+    this.resetFontRange?.(true);
     this.doc.innerHTML = markdownToDocHtml(markdown);
     applyStoredInlineAppearance(this.doc);
     for (const checkbox of this.doc.querySelectorAll('.n-todo > input[type="checkbox"]')) checkbox.disabled = readOnly;
@@ -2655,6 +2697,31 @@ export class NotionEditor {
     }
   }
 
+  containsTextSelection(selection) {
+    if (!selection?.rangeCount) return false;
+    return [selection.anchorNode, selection.focusNode].every(node => {
+      const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+      return element && this.doc.contains(element) &&
+        !element.closest("[contenteditable='false'],input,textarea,select,button");
+    });
+  }
+
+  firstTextRange() {
+    let block = [...this.doc.children].find(item => !item.hidden && item.isContentEditable);
+    if (!block) {
+      this.ensureBoundaries();
+      block = [...this.doc.children].find(item => !item.hidden && item.isContentEditable);
+    }
+    if (!block) return null;
+    const line = block.matches("ul,ol") ? block.querySelector(":scope > li") : block;
+    const editable = line?.matches("li.n-todo") ? line.querySelector(":scope > span") : line;
+    if (!editable) return null;
+    const range = document.createRange();
+    range.selectNodeContents(editable.querySelector(".n-code code") || editable);
+    range.collapse(true);
+    return range;
+  }
+
   // WebKit can place the native selection on the LI/UL boundary beside a
   // non-editable checkbox. Redirect it into the real text span before editing.
   normalizeTodoCaret(selection = window.getSelection()) {
@@ -2688,6 +2755,15 @@ export class NotionEditor {
     const selection = window.getSelection();
     if (!selection?.isCollapsed) { this.visualCaret.clear(); this.setEmptyCaret(null); return; }
     this.normalizeTodoCaret(selection);
+    const boundary = selection.anchorNode;
+    if (boundary === this.doc || boundary?.matches?.("ul,ol")) {
+      const before = boundary.childNodes[selection.anchorOffset - 1];
+      const after = boundary.childNodes[selection.anchorOffset];
+      const editable = node => node?.nodeType === Node.ELEMENT_NODE && node.isContentEditable &&
+        node.matches("p,li,h1,h2,h3,h4,h5,h6,blockquote");
+      if (editable(after)) this.placeCaretAtStart(after);
+      else if (editable(before)) this.placeCaretAtEnd(before);
+    }
     const block = closestBlock(selection.anchorNode, this.doc);
     const anchor = selection.anchorNode;
     const li = (anchor?.nodeType === Node.TEXT_NODE ? anchor.parentElement : anchor)?.closest("li");
