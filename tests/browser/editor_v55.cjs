@@ -15,7 +15,7 @@ const html = `<!doctype html>
 <input id="title" aria-label="Title"><input id="fixture-tags" aria-label="Tags"><div id="note-ribbon" hidden>
   <div class="note-format-ribbon">
     <select id="material-font"><option value="default">Default</option></select>
-    <select id="font-size-select"></select>
+    <select id="font-size-select"><option value="">Size</option><option value="12">12 pt</option><option value="72">72 pt</option></select>
     <button data-note-format="highlight"></button>
     <button data-note-format="bold">Bold</button>
     <button data-note-format="italic">Italic</button>
@@ -248,7 +248,7 @@ async function checkRibbonFocus(browser, address) {
     document.dispatchEvent(new Event("selectionchange"));
   });
   await page.locator("#title").fill("IELTS");
-  await page.locator("#font-size-select").selectOption("72");
+  await page.locator("#font-size-select").selectOption("72", {timeout:3000});
   assert.equal(await paragraph.locator("[data-mm-size='72']").count(), 0);
   assert.equal(await paragraph.textContent(), "TO MAKE PROGRESS");
 
