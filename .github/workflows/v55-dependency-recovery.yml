@@ -1,0 +1,71 @@
+name: Recover V54 document dependencies
+on:
+  push:
+    branches: ["qa/v55-source-recovery"]
+permissions:
+  contents: read
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify and extract known V54 bytecode
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          from importlib.util import MAGIC_NUMBER
+          import json
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          source = Path('runtime-recovery')
+          names = ('document_preview', 'academic_export', 'memory_bank', 'private_mcp',
+                   'word_3d', 'word_diagrams', 'word_objects')
+          archive = source / 'v54-runtime.zip'
+          manifest = json.loads((source / 'manifest.json').read_bytes())
+          assert sha256(archive.read_bytes()).hexdigest() == '8e16c9033da53b7946c91bc4a5f4083e31a14daf9c723ef28e7eb6f0cefa44a1'
+          Path('v54-bytecode').mkdir()
+          with ZipFile(archive) as files:
+              for module in names:
+                  name = module + '.pyc'
+                  data = files.read(name)
+                  assert data[:4] == MAGIC_NUMBER
+                  assert sha256(data).hexdigest() == manifest['files'][name], name
+                  (Path('v54-bytecode') / name).write_bytes(data)
+          PY
+      - name: Install pinned Python decompiler
+        run: cargo install --locked --version 0.8.4 --root "$RUNNER_TEMP/pycdc" pycdc
+      - name: Produce editable source candidates
+        run: |
+          mkdir -p v54-dependencies
+          install -m755 "$RUNNER_TEMP/pycdc/bin/pycdc" v54-dependencies/pycdc
+          for source in v54-bytecode/*.pyc; do
+            key=$(basename "${source%.pyc}")
+            "$RUNNER_TEMP/pycdc/bin/pycdc" "$source" > "v54-dependencies/$key.py" 2>> v54-dependencies/decompiler.log || true
+          done
+          python - <<'PY'
+          from pathlib import Path
+          import re
+
+          for path in sorted(Path('v54-dependencies').glob('*.py')):
+              source = path.read_text(encoding='utf-8')
+              flagged = len(re.findall(r'(?:unsupported|unimplemented|decompil(?:ation error|e failed))', source, re.I))
+              try:
+                  compile(source, str(path), 'exec', dont_inherit=True)
+                  result = 'compiled'
+              except SyntaxError as error:
+                  result = f'{error.lineno}: {error.msg}'
+              print(f'{path.name}: {len(source.splitlines())} lines, {flagged} flagged, {result}')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v54-editable-dependency-candidates
+          path: v54-dependencies/
+          if-no-files-found: error
+          retention-days: 1
