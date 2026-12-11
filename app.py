@@ -24,7 +24,9 @@ import tempfile
 import time
 import webbrowser
 import zipfile
+from dataclasses import replace
 from datetime import datetime
+from hashlib import sha256
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,7 +37,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from crypto_backend import InvalidTag
 
-from vault import MAX_ATTACHMENT, MAX_MARKUP, Vault, VaultError, clean_title, map_wikilinks, note_body, note_tags, title_key
+from vault import APPLICATION_ID, MAX_ATTACHMENT, MAX_MARKUP, Vault, VaultError, clean_title, map_wikilinks, note_body, note_tags, title_key
 import ai_providers
 from ai import proposals as ai_proposals
 from ai.context import configure_visibility, hidden_notes
@@ -64,7 +66,11 @@ from public_share import (
     verify_share_password,
     verify_unlock_cookie,
 )
-from document_preview import preview_office
+from document_preview import office_image, preview_office
+from document_edit import WorkingCopies, edit_word, word_text
+from note_export import export_document_pdf, export_note_pdf
+from print_layout import PrintSettings, prepare_print_sheets
+from pdf_content import edit_pdf_content, edit_pdf_pages, pdf_comparison_text, pdf_editor_page, pdf_image_objects
 from archive_import import zip_entries
 from folder_import import MAX_IMPORT, read_import, valid_part
 from portable_archive import SNAPSHOT, restore_snapshot
@@ -121,6 +127,7 @@ STATIC = {
     "/properties.js": ("properties.js", "text/javascript"),
     "/vendor/marked.mjs": ("vendor/marked.mjs", "text/javascript"),
     "/vendor/katex.mjs": ("vendor/katex.mjs", "text/javascript"),
+    "/vendor/three-gltf.js": ("vendor/three-gltf.js", "text/javascript"),
     **{f"/{name}": (name, "text/javascript") for name in (
         "material-format.js", "material-history.js", "material-review.js",
         "pdf-studio.js", "print-preview.js", "word-model.js", "word-structure.js",
@@ -140,7 +147,7 @@ PUBLIC_CONTENT_POLICY = (
     "img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'"
 )
 NOTE_PATH = re.compile(r"/api/notes/([0-9a-f]{32})(?:/files(?:/([0-9a-f]{32}))?)?")
-NOTE_ACTION_PATH = re.compile(r"/api/notes/([0-9a-f]{32})/(pin|mentions|append|entity|history|share|host|export|lock)")
+NOTE_ACTION_PATH = re.compile(r"/api/notes/([0-9a-f]{32})/(pin|mentions|append|entity|history|share|host|export|lock|print)")
 PUBLIC_NOTE_PATH = re.compile(r"/p/([a-z0-9][a-z0-9-]{2,78}[a-z0-9])(?:/(unlock))?")
 AGENT_NOTE_PATH = re.compile(r"/api/agent/notes/([0-9a-f]{32})(?:/(append))?")
 UPLOAD_PATH = re.compile(r"/api/notes/([0-9a-f]{32})/files")
@@ -151,6 +158,32 @@ EXPORT_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 def filename_stem(name: str) -> str:
     return EXPORT_NAME.sub("_", name).strip(" .")[:100] or "Qayd"
 
+
+def material_text(name: str, data: bytes) -> str:
+    extension = Path(name).suffix.lower()
+    if extension == '.pdf':
+        return pdf_comparison_text(data)
+    if extension == '.docx':
+        return '\n\n'.join((block['text'] for block in preview_office(name, data)['sections']))
+    raise VaultError('Choose PDF or Word documents.', 415)
+
+EXERCISE_START = re.compile('^\\s*(?:exercise|task|question|activity|mashq|savol|topshiriq)\\b|^\\s*\\d{1,3}[.)]\\s+', re.IGNORECASE)
+
+def material_exercises(text: str) -> list[dict[str, str]]:
+    blocks = []
+    current = None
+    for line in text.splitlines():
+        if EXERCISE_START.match(line):
+            if current:
+                blocks.append({'heading': current[0], 'text': '\n'.join(current[1:]).strip()})
+            current = [line.strip()]
+            if len(blocks) >= 500:
+                return blocks
+        elif current is not None:
+            current.append(line)
+    if current:
+        blocks.append({'heading': current[0], 'text': '\n'.join(current[1:]).strip()})
+    return blocks
 
 def add_markdown(vault: Vault, archive: zipfile.ZipFile, prefix: str = "") -> None:
     protected_ids = vault.protected_note_ids()
@@ -228,12 +261,15 @@ class Server(ThreadingHTTPServer):
         vault.unpublished_hook = lambda ids: hosting.unhost(vault, ids)
         self.telemetry = Telemetry(vault, os.environ.get("XOTIRA_STATS_URL") or build_config.STATS_URL,
                                    require_consent=build_config.REQUIRE_TELEMETRY_CONSENT)
-        self.updater = UpdateManager(default_vault().parent / "updates",
+        self.updater = UpdateManager(legacy_vault().parent / "updates",
                                      os.environ.get("XOTIRA_GITHUB_REPO") or build_config.GITHUB_REPO, VERSION)
         self.account = account if account is not None else configured_account()
         self.account_return: tuple[str, float] | None = None
         self.raise_workspace: Callable[[], None] | None = None
         self.android_handoff = False
+        self.working_copies = WorkingCopies(vault)
+        self.native_print_enabled = False
+        self.native_print_job = None
         self.voice = VoiceService()
         self.token = secrets.token_urlsafe(32)
         self.public_cookie_secret = secrets.token_urlsafe(32)
@@ -256,6 +292,28 @@ class Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.working_copies.close()
+        self.native_print_job = None
+
+    def take_print_job(self, ticket: str) -> tuple[bytes, float, float, str]:
+        with self.mutex:
+            job = self.native_print_job
+            if not job or not isinstance(ticket, str) or len(ticket) != len(job[0]) or not secrets.compare_digest(ticket.encode(), job[0].encode()):
+                raise VaultError('The print preview expired. Update the preview and try again.', 409)
+            self.native_print_job = None
+            _, expires, cipher, note_id, file_id, data, settings, name = job
+            if expires < time.monotonic() or cipher is not self.vault.cipher or not self.account.authorized():
+                raise VaultError('The print preview expired. Update the preview and try again.', 409)
+            self.vault.require_note_unlocked(note_id)
+            note = self.vault.notes.get(note_id)
+            if not note or note.trashed:
+                raise VaultError('Note not found.', 404)
+            if file_id:
+                self.vault.editable_attachment(note_id, file_id)
+            return data, settings.width, settings.height, name
 
     def prepare_native_close(self, trigger: Callable[[str], None]) -> bool:
         """Let the editor persist pending changes before stopping its local server."""
@@ -286,6 +344,8 @@ class Server(ThreadingHTTPServer):
             self.vault.lock()
         status = self.vault.status()
         if not status["unlocked"]:
+            self.native_print_job = None
+            self.working_copies.close()
             self.voice.cancel()
             self.ai.reset()
         if not status["unlocked"] and self.agent_enabled:
@@ -321,6 +381,8 @@ class Server(ThreadingHTTPServer):
             self.session_status()
             self.updater.check()
             now = time.monotonic()
+            if self.native_print_job and self.native_print_job[1] < now:
+                self.native_print_job = None
             if self.backup_dir is None or self.vault.changes == self.backup_changes or now < self.backup_at:
                 return
             self.backup_at = now + BACKUP_INTERVAL
@@ -385,6 +447,42 @@ class Handler(BaseHTTPRequestHandler):
         for header_name, header_val in (extra_headers or []):
             self.send_header(header_name, header_val)
         self.end_headers()
+
+    def prepare_print(self, note_id: str, body: dict[str, Any]) -> None:
+        vault = self.server.vault
+        vault.require_note_unlocked(note_id)
+        note = vault.notes.get(note_id)
+        file_id = body.get('attachment')
+        if file_id is not None and (not isinstance(file_id, str) or not re.fullmatch('[0-9a-f]{32}', file_id)):
+            raise VaultError('Invalid attachment.')
+        if note is None or note.trashed or note.storage_only:
+            raise VaultError('Note not found.', 404)
+        settings = PrintSettings.read(body)
+        paper = settings.width, settings.height
+        if settings.pages_per_sheet == 2:
+            paper = tuple(sorted(paper))
+        rendered = True
+        marks = None
+        if file_id:
+            details, raw = vault.editable_attachment(note_id, file_id)
+            name = details['name']
+            rendered = Path(name).suffix.lower() != '.pdf'
+            source = export_document_pdf(name, raw, paper=paper, margin=settings.margin) if rendered else raw
+            if not rendered:
+                def marks(page):
+                    return vault.attachment_markup(note_id, file_id, page)['marks']
+        else:
+            name = note.title
+            note = replace(note, body=vault.get_note(note_id, resolve=False)['body'])
+            source = export_note_pdf(note, (lambda attachment: vault.attachment(note_id, attachment)), paper=paper, margin=settings.margin)
+        data, pages, selected = prepare_print_sheets(source, settings, content_has_margins=rendered, marks_for_page=marks)
+        headers = [('X-Print-Source-Pages', str(pages)), ('X-Print-Selected-Pages', str(selected))]
+        if self.server.native_print_enabled:
+            ticket = secrets.token_urlsafe(24)
+            self.server.native_print_job = ticket, time.monotonic() + 600, vault.cipher, note_id, file_id, data, settings, name
+            headers.append(('X-Print-Token', ticket))
+        self.start_response(200, len(data), 'application/pdf', extra_headers=headers)
+        self.wfile.write(data)
 
     def write_json(self, value: dict[str, Any], status: int = 200) -> None:
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -603,6 +701,22 @@ class Handler(BaseHTTPRequestHandler):
                     self.write_json(self.server.vault.import_folder(source, entries), 201)
                 return
             if self.command == "POST" and self.headers.get_content_type() == "application/octet-stream":
+                replacement = NOTE_PATH.fullmatch(route)
+                if replacement and replacement[2] and query.get("view") == ["edit"]:
+                    checksum = query.get("checksum", [""])[0]
+                    if not re.fullmatch("[0-9a-f]{64}", checksum):
+                        raise VaultError("Reopen the attachment before replacing it.", 409)
+                    with self.server.mutex:
+                        if not self.server.session_status()["authenticated"]:
+                            raise VaultError("Sign in with Google to continue.", 401)
+                        self.server.vault.require_note_unlocked(replacement[1])
+                    payload = self.read_body(MAX_ATTACHMENT)
+                    with self.server.mutex:
+                        if not self.server.session_status()["authenticated"]:
+                            raise VaultError("Sign in with Google to continue.", 401)
+                        filename = query.get("name", [""])[0]
+                        self.write_json(self.server.vault.replace_attachment(*replacement.groups(), filename, checksum, payload))
+                    return
                 upload = UPLOAD_PATH.fullmatch(route)
                 name = query.get("name", [""])[0]
                 if not upload or not name:
@@ -736,6 +850,8 @@ class Handler(BaseHTTPRequestHandler):
             elif body.get("action") == "sign-out":
                 self.server.account_return = None
                 vault.lock()
+                self.server.native_print_job = None
+                self.server.working_copies.close()
                 self.server.voice.cancel()
                 self.server.ai.reset()
                 self.server.close_agent_access()
@@ -766,6 +882,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/api/lock" and post:
             vault.lock()
+            self.server.native_print_job = None
+            self.server.working_copies.close()
             if voice := getattr(self.server, "voice", None):
                 voice.cancel()
             if ai := getattr(self.server, "ai", None):
@@ -1086,6 +1204,9 @@ class Handler(BaseHTTPRequestHandler):
         action_match = NOTE_ACTION_PATH.fullmatch(route)
         if action_match:
             note_id, action = action_match.groups()
+            if action == "print" and post:
+                self.prepare_print(note_id, body)
+                return
             if action == "entity":
                 if post:
                     value = vault.update_entity(note_id, body.get("revision"), body.get("fields"))
@@ -1126,28 +1247,34 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if act == "lock":
                     vault.lock_note(note_id)
+                    self.server.working_copies.close(note_id)
                     self.write_json({"locked": True})
                     return
                 if act == "set":
-                    self.write_json(vault.set_note_password(note_id, body.get("password"), body.get("currentPassword", "")))
+                    status = vault.set_note_password(note_id, body.get("password"), body.get("currentPassword", ""))
+                    if status.get("locked"):
+                        self.server.working_copies.close(note_id)
+                    self.write_json(status)
                     return
                 raise VaultError("Invalid note lock action.")
-            if action == "export" and not post:
+            if action == 'export' and not post:
                 vault.require_note_unlocked(note_id)
                 note = vault.notes.get(note_id)
-                if note is None or note.storage_only:
-                    raise VaultError("Note not found.", 404)
-                fmt = query.get("format", ["docx"])[0].lower()
+                if note is None or note.storage_only or note.trashed:
+                    raise VaultError('Note not found.', 404)
+                note = replace(note, body=vault.get_note(note_id, resolve=False)['body'])
+                fmt = query.get('format', ['docx'])[0].lower()
                 stem = filename_stem(note.title)
-                if fmt == "docx":
-                    data = export_note_docx(note)
-                    self.download(io.BytesIO(data), len(data), f"{stem}.docx")
+                if fmt in ('docx', 'pdf'):
+                    exporter = export_note_docx if fmt == 'docx' else export_note_pdf
+                    data = exporter(note, (lambda attachment_id: vault.attachment(note_id, attachment_id)))
+                    self.download(io.BytesIO(data), len(data), f'{stem}.{fmt}')
                     return
-                if fmt == "epub":
+                if fmt == 'epub':
                     data = export_note_epub(note)
-                    self.download(io.BytesIO(data), len(data), f"{stem}.epub")
+                    self.download(io.BytesIO(data), len(data), f'{stem}.epub')
                     return
-                raise VaultError("Unsupported export format. Use docx or epub.")
+                raise VaultError('Unsupported export format. Use docx, pdf or epub.')
             if action == "share":
                 vault.require_note_unlocked(note_id)
                 if post and query.get("export") == ["html"]:
@@ -1178,6 +1305,200 @@ class Handler(BaseHTTPRequestHandler):
             note_id, attachment_id = target.groups()
             if attachment_id or route.endswith("/files"):
                 vault.require_note_unlocked(note_id)
+            if attachment_id is None and query.get('view') == ['ai-copy'] and not post:
+                if note_id in vault.protected_note_ids():
+                    raise VaultError('This protected note is excluded from AI exports.', 423)
+                note = vault.get_note(note_id, resolve=False)
+                if note.get('trashed'):
+                    raise VaultError('Restore the note from Trash before exporting it.', 409)
+                heading = ' '.join(note['title'].splitlines())
+                self.write_json({'text': f'# {heading}\n\n{note['body']}'})
+                return
+            if attachment_id is None and query.get('view') == ['material-batch'] and post:
+                vault.require_note_unlocked(note_id)
+                files = body.get('files')
+                action = body.get('action')
+                if (not isinstance(files, list) or not 1 <= len(files) <= 24
+                        or any(not isinstance(ident, str) or not re.fullmatch('[0-9a-f]{32}', ident) for ident in files)
+                        or len(set(files)) != len(files) or action not in ('text', 'exercises')):
+                    raise VaultError('Choose up to 24 Word or PDF attachments and an export action.')
+                documents = []
+                for ident in files:
+                    file, content = vault.editable_attachment(note_id, ident)
+                    name = file['name']
+                    text = material_text(name, content)
+                    documents.append({'file': name, **({'exercises': material_exercises(text)} if action == 'exercises' else {'text': text})})
+                payload = json.dumps({'schema': 'memory-map-materials/1', 'documents': documents}, ensure_ascii=False, indent=2).encode()
+                self.download(io.BytesIO(payload), len(payload), f'MemoryMap-{action}.json')
+                return
+            if attachment_id and query.get('view') == ['file-versions']:
+                if not post:
+                    self.write_json({'versions': vault.attachment_versions(note_id, attachment_id)})
+                    return
+                revision = body.get('revision')
+                checksum = body.get('checksum')
+                if type(revision) is not int or not isinstance(checksum, str) or not re.fullmatch('[0-9a-f]{64}', checksum):
+                    raise VaultError('Choose a document version to restore.')
+                name, content, markup = vault.attachment_version(note_id, attachment_id, revision)
+                self.write_json(vault.replace_attachment(note_id, attachment_id, name, checksum, content, restore_markup=markup))
+                return
+            if attachment_id and query.get('view') == ['file-compare'] and post:
+                details, contents = vault.editable_attachment(note_id, attachment_id)
+                other = body.get('other')
+                revision = body.get('revision')
+                if type(revision) is int:
+                    previous_name, previous, _ = vault.attachment_version(note_id, attachment_id, revision)
+                elif isinstance(other, str) and re.fullmatch('[0-9a-f]{32}', other) and other != attachment_id:
+                    alternative, previous = vault.editable_attachment(note_id, other)
+                    previous_name = alternative['name']
+                else:
+                    raise VaultError('Choose a document or saved version to compare.')
+                self.write_json({'before': material_text(previous_name, previous), 'after': material_text(details['name'], contents)})
+                return
+            if attachment_id and query.get('view') in (['pdf-redacted-copy'], ['pdf-encrypted-copy']) and post:
+                from pdf_content import password_protected_pdf_copy, redacted_pdf_copy
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF to export a protected copy.', 415)
+                if body.get('checksum') != sha256(content).hexdigest():
+                    raise VaultError('The PDF changed. Reopen it before exporting a protected copy.', 409)
+                if query.get('view') == ['pdf-redacted-copy']:
+                    result = redacted_pdf_copy(content, body.get('regions'))
+                    suffix = 'redacted'
+                else:
+                    result = password_protected_pdf_copy(content, body.get('password'))
+                    suffix = 'protected'
+                self.download(io.BytesIO(result), len(result), f'{Path(details['name']).stem}-{suffix}.pdf')
+                return
+            if attachment_id and query.get('view') == ['pdf-preflight'] and not post:
+                from pdf_preflight import inspect_pdf
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF for preflight.', 415)
+                threshold = query.get('dpi', ['300'])[0]
+                if not re.fullmatch('[0-9]{2,4}', threshold):
+                    raise VaultError('Choose an image threshold between 72 and 1200 DPI.')
+                self.write_json(inspect_pdf(content, int(threshold)))
+                return
+            if attachment_id and query.get('view') == ['pdf-tags']:
+                from pdf_accessibility import tagged_pdf
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF to edit its reading order.', 415)
+                digest = sha256(content).hexdigest()
+                if not post:
+                    self.write_json({**tagged_pdf(content), 'checksum': digest})
+                    return
+                if body.get('checksum') != digest:
+                    raise VaultError('The PDF changed. Reopen the tags editor before saving.', 409)
+                if not isinstance((change := body.get('tag')), dict):
+                    raise VaultError('Select a PDF tag to save.')
+                updated = tagged_pdf(content, change)
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], digest, updated))
+                return
+            if attachment_id and query.get('view') == ['pdf-form-field']:
+                from pdf_forms import add_pdf_form_field, list_pdf_radio_groups
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF for form preparation.', 415)
+                digest = sha256(content).hexdigest()
+                if not post:
+                    self.write_json({'radioGroups': list_pdf_radio_groups(content), 'checksum': digest})
+                    return
+                if body.get('checksum') != digest:
+                    raise VaultError('The PDF changed. Reopen the form before saving.', 409)
+                updated = add_pdf_form_field(content, body.get('field'))
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], digest, updated))
+                return
+            if attachment_id and query.get('view') == ['pdf-marks'] and post:
+                from pdf_content import add_pdf_page_marks
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF to add page marks.', 415)
+                digest = sha256(content).hexdigest()
+                if body.get('checksum') != digest:
+                    raise VaultError('The PDF changed. Reopen the document before adding page marks.', 409)
+                updated = add_pdf_page_marks(content, body.get('mark'))
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], digest, updated))
+                return
+            if attachment_id and query.get('view') == ['pdf-pages'] and post:
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF for the page studio.', 415)
+                digest = sha256(content).hexdigest()
+                if body.get('checksum') != digest:
+                    raise VaultError('The PDF changed. Reopen the page studio before saving.', 409)
+                annex_ids = body.get('append', [])
+                if (not isinstance(annex_ids, list) or len(annex_ids) > 8
+                        or any(not isinstance(ident, str) or ident == attachment_id
+                               or not re.fullmatch('[0-9a-f]{32}', ident) for ident in annex_ids)
+                        or len(set(annex_ids)) != len(annex_ids)):
+                    raise VaultError('Invalid PDF selection for merging.')
+                annexes = []
+                for ident in annex_ids:
+                    annex, data = vault.editable_attachment(note_id, ident)
+                    if Path(annex['name']).suffix.lower() != '.pdf':
+                        raise VaultError('Only PDFs can be merged here.', 415)
+                    annexes.append(data)
+                    if len(content) + sum(map(len, annexes)) > MAX_ATTACHMENT * 2:
+                        raise VaultError('The PDFs are too large to merge in one operation.', 413)
+                extract = body.get('extract') is True
+                updated, page_map = edit_pdf_pages(content, body.get('pages'), annexes, extract=extract)
+                if extract:
+                    self.download(io.BytesIO(updated), len(updated), 'PDF pages.pdf')
+                    return
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], digest, updated, page_map=page_map))
+                return
+            if attachment_id and query.get('view') == ['pdf-content']:
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.pdf':
+                    raise VaultError('Choose a PDF to edit its page text.', 415)
+                selector = query.get('page', ['1'])
+                if len(selector) != 1 or not re.fullmatch('[0-9]{1,6}', selector[0]):
+                    raise VaultError('Invalid PDF page.')
+                number = int(selector[0])
+                images = query.get('mode') == ['images']
+                scan = query.get('mode') == ['ocr']
+                digest = sha256(content).hexdigest()
+                if not post:
+                    preview = {'images': pdf_image_objects(content, number)} if images else pdf_editor_page(content, number, scan=scan)
+                    self.write_json({**preview, 'checksum': digest})
+                    return
+                if body.get('checksum') != digest:
+                    raise VaultError('The PDF changed. Reopen it before saving.', 409)
+                if images:
+                    if not isinstance(body.get('image'), dict):
+                        raise VaultError('Select an image to edit.')
+                    updated = pdf_image_objects(content, number, body['image'])
+                else:
+                    updated = edit_pdf_content(content, number, body.get('runs'), scan=scan, recognition=body.get('recognition'), lock_layout=body.get('lockLayout') is True)
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], digest, updated))
+                return
+            if attachment_id and query.get('view') == ['docx-edit']:
+                details, content = vault.editable_attachment(note_id, attachment_id)
+                if Path(details['name']).suffix.lower() != '.docx':
+                    raise VaultError('Choose a DOCX attachment to edit Word text.', 415)
+                if not post:
+                    self.write_json({'paragraphs': word_text(content)})
+                    return
+                checksum = body.get('checksum')
+                if not (isinstance(checksum, str) and re.fullmatch('[0-9a-f]{64}', checksum)):
+                    raise VaultError('Reopen the DOCX before saving changes.', 409)
+                edited = edit_word(content, body.get('paragraphs'), rich=body.get('rich') is True, lock_layout=body.get('lockLayout') is True, structure=body.get('structure'))
+                self.write_json(vault.replace_attachment(note_id, attachment_id, details['name'], checksum, edited))
+                return
+            if attachment_id and query.get('view') == ['edit']:
+                copies = self.server.working_copies
+                if not post:
+                    self.write_json(copies.info(note_id, attachment_id))
+                    return
+                if body.get('action') == 'open':
+                    self.write_json(copies.open(note_id, attachment_id, body.get('editor')))
+                    return
+                if body.get('action') == 'save':
+                    self.write_json(copies.save(note_id, attachment_id))
+                    return
+                raise VaultError('Choose how to edit the attachment.')
             if attachment_id and query.get("view") == ["markup"]:
                 selector = query.get("surface", ["1"])
                 if len(selector) != 1 or not re.fullmatch(r"[0-9]{1,6}", selector[0]):
@@ -1205,10 +1526,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if attachment_id and not post:
                 name, content = vault.attachment(note_id, attachment_id)
-                if query.get("view") == ["document"]:
-                    self.write_json(preview_office(name, content))
-                else:
-                    self.download(io.BytesIO(content), len(content), name)
+                if query.get('view') == ['document']:
+                    self.write_json(preview_office(name, content, detailed=query.get('layout') == ['page'], image_refs=query.get('images') == ['refs']))
+                    return
+                if query.get('view') == ['document-image']:
+                    mime, image = office_image(name, content, query.get('member', [''])[0])
+                    self.start_response(200, len(image), mime)
+                    self.wfile.write(image)
+                    return
+                if query.get('view') == ['docx-model']:
+                    from word_3d import MODEL_TYPE, attached_word_model
+                    identifier = query.get('id', [''])[0]
+                    if Path(name).suffix.lower() != '.docx' or not re.fullmatch('[1-9][0-9]{0,9}', identifier):
+                        raise VaultError('Select a 3D model in a DOCX file.', 404)
+                    model = attached_word_model(content, int(identifier))
+                    self.start_response(200, len(model), MODEL_TYPE)
+                    self.wfile.write(model)
+                    return
+                self.download(io.BytesIO(content), len(content), name)
                 return
             if route.endswith("/files") and post:
                 self.write_json(vault.add_attachment(note_id, body), 201)
@@ -1390,7 +1725,7 @@ class Handler(BaseHTTPRequestHandler):
         raise VaultError("AI Brain action not found.", 404)
 
 
-def default_vault() -> Path:
+def legacy_vault() -> Path:
     home = Path.home()
     if sys.platform == "darwin":
         folder = home / "Library/Application Support/Xotira"
@@ -1400,6 +1735,53 @@ def default_vault() -> Path:
         folder = home / ".local/share/Xotira"
     return folder / "Xotira.xotira"
 
+
+def default_vault() -> Path:
+    home = Path.home()
+    documents = home / 'Documents'
+    if sys.platform == 'win32' and os.name == 'nt':
+        from ctypes import (POINTER, Structure, byref, c_ubyte, c_ulong, c_ushort, c_wchar_p, windll)
+        class GUID(Structure):
+            _fields_ = [('a', c_ulong), ('b', c_ushort), ('c', c_ushort), ('d', c_ubyte * 8)]
+
+        known = GUID(4258503376, 9103, 18095, (c_ubyte * 8)(173, 180, 108, 133, 72, 3, 105, 199))
+        location = c_wchar_p()
+        try:
+            get_folder = windll.shell32.SHGetKnownFolderPath
+            get_folder.argtypes = POINTER(GUID), c_ulong, c_wchar_p, POINTER(c_wchar_p)
+            if get_folder(byref(known), 0, None, byref(location)) == 0 and location.value:
+                documents = Path(location.value)
+        finally:
+            if location:
+                windll.ole32.CoTaskMemFree(location)
+    elif sys.platform.startswith('linux') and os.environ.get('MEMORY_MAP_ANDROID') != '1':
+        config = Path(os.environ.get('XDG_CONFIG_HOME') or home / '.config') / 'user-dirs.dirs'
+        try:
+            dirs = config.read_text(encoding='utf-8')
+        except (OSError, UnicodeError):
+            dirs = ''
+        entry = re.search('^XDG_DOCUMENTS_DIR="([^"\\n]+)"$', dirs, re.M)
+        if entry:
+            value = Path(entry[1].replace('$HOME', str(home), 1))
+            if value.is_absolute() and value != home:
+                documents = value
+    return documents / 'Memory Map Vaults' / 'Xotira.xotira'
+
+def migrate_default_vault(destination: Vault, source_path: Path) -> None:
+    if destination.path.exists() or not source_path.is_file():
+        return
+    source = Vault(source_path)
+    with source.process_lock():
+        with source.connection() as database:
+            if database.execute('PRAGMA application_id').fetchone() != (APPLICATION_ID,):
+                raise VaultError('The previous vault could not be verified. Its original file is still in place.')
+    destination.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    preference_file = destination.path.with_name('ui-prefs.json')
+    if not preference_file.exists():
+        preferences = ui_prefs.load(source_path.with_name('ui-prefs.json'))
+        if preferences:
+            ui_prefs.save(preference_file, preferences, [])
+    source.backup(destination.path, strip_ai=False)
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1430,7 +1812,9 @@ def main() -> None:
     backup_dir = args.backup_dir.expanduser().resolve() if args.backup_dir else None
     os.umask(0o077)
     vault = Vault(path)
-    updater = UpdateManager(default_vault().parent / "updates",
+    if args.vault == parser.get_default("vault") and not args.restore_zip:
+        migrate_default_vault(vault, legacy_vault())
+    updater = UpdateManager(legacy_vault().parent / "updates",
                             os.environ.get("XOTIRA_GITHUB_REPO") or build_config.GITHUB_REPO, VERSION)
     if not args.no_browser and not args.restore_zip and updater.launch_pending(sys.argv[1:]):
         return
@@ -1464,7 +1848,9 @@ def main() -> None:
                     thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.5}, daemon=True)
                     thread.start()
                     try:
+                        server.native_print_enabled = sys.platform == "darwin"
                         run_window(url, prepare_close=server.prepare_native_close,
+                                   print_source=server.take_print_job if server.native_print_enabled else None,
                                    on_handoff_ready=lambda focus: setattr(server, "raise_workspace", focus))
                     except NativeWindowError as error:
                         raise VaultError(str(error)) from error
@@ -1476,6 +1862,8 @@ def main() -> None:
             finally:
                 with server.mutex:
                     server.voice.cancel()
+                    server.working_copies.close()
+                    server.native_print_job = None
                     vault.lock()
     except (VaultError, OSError) as error:
         raise SystemExit(f"Xotira: {error}") from error
@@ -1533,11 +1921,10 @@ def restore_worker_stdio() -> None:
         setattr(sys, attr, os.fdopen(fd, mode, encoding="utf-8"))
 
 
-# Folder and relationship APIs use the same authenticated handler and
-# encrypted Vault on desktop and Android. Install on import so every
-# launcher and test fixture gets exactly one set of hooks.
-import folder_management
-folder_management.install(sys.modules[__name__])
+# Install the shared note formatting, drawing, graph, and folder integrations
+# for both desktop launchers and the Android host.
+from ribbon_integration import install as install_ribbon_integration
+install_ribbon_integration(sys.modules[__name__])
 
 
 if __name__ == "__main__":

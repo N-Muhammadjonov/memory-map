@@ -54,9 +54,7 @@ jobs:
           echo "MEMORYMAP_PLAYWRIGHT=$RUNNER_TEMP/memorymap-qa/node_modules/playwright" >> "$GITHUB_ENV"
       - run: node tests/browser/editor_v55.cjs
 
-  # Do not build an older source checkout under the V54 label.
-  # Exercise the restored real API even while the remaining document-source
-  # preflight is blocked. This is not a substitute for the native build gate.
+  # Verify the restored document engine and its authenticated API before packaging.
   v54-api-integration:
     runs-on: ubuntu-latest
     steps:
@@ -66,6 +64,8 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
       - run: python -m unittest discover -s tests -p test_v54_api_integration.py
+      - if: github.head_ref == 'release/v55' || github.ref == 'refs/heads/release/v55' || github.ref == 'refs/heads/main' || github.ref == 'refs/tags/v55'
+        run: python -m unittest discover -s tests -p test_v54_recovered_documents.py
 
   source-preflight:
     runs-on: ubuntu-latest

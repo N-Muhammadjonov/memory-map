@@ -33,13 +33,17 @@ def external_url(url: str) -> bool:
 
 
 def run_window(url: str, *, loaded: Callable | None = None, prepare_close: CloseRequest | None = None,
-               on_handoff_ready: HandoffRegistration | None = None) -> None:
+               on_handoff_ready: HandoffRegistration | None = None,
+               print_source: Callable | None = None) -> None:
     origin = local_origin(url)
     try:
         if sys.platform.startswith("linux"):
             _run_qt(url, origin, loaded, prepare_close, on_handoff_ready)
         else:
-            _run_platform_webview(url, loaded, prepare_close, on_handoff_ready)
+            if print_source is None:
+                _run_platform_webview(url, loaded, prepare_close, on_handoff_ready)
+            else:
+                _run_platform_webview(url, loaded, prepare_close, on_handoff_ready, print_source)
     except NativeWindowError:
         raise
     except ImportError as exc:
@@ -65,7 +69,8 @@ def _require_webview2() -> None:
 
 
 def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: CloseRequest | None,
-                          on_handoff_ready: HandoffRegistration | None) -> None:
+                          on_handoff_ready: HandoffRegistration | None,
+                          print_source: Callable | None = None) -> None:
     import webview
 
     if sys.platform == "win32":
@@ -83,6 +88,28 @@ def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: Clos
                                    background_color="#121117")
     if window is None:
         raise NativeWindowError("The desktop window could not be created.")
+    if sys.platform == "darwin" and print_source is not None:
+        from concurrent.futures import Future
+        from PyObjCTools.AppHelper import callAfter
+        from vault import VaultError
+
+        def print_prepared_pdf(ticket: str) -> dict[str, str | bool]:
+            try:
+                job = print_source(ticket)
+            except VaultError as error:
+                return {"error": str(error)}
+            result: Future = Future()
+
+            def show_print_panel() -> None:
+                try:
+                    result.set_result({"printed": print_macos_pdf(*job)})
+                except Exception:
+                    result.set_result({"error": "macOS could not open the print panel. You can save the prepared PDF."})
+
+            callAfter(show_print_panel)
+            return result.result()
+
+        window.expose(print_prepared_pdf)
     if loaded is not None:
         window.events.loaded += lambda: loaded(window)
     if on_handoff_ready is not None:
@@ -136,6 +163,39 @@ def _run_platform_webview(url: str, loaded: Callable | None, prepare_close: Clos
     # The modern runtime was checked before creating the Windows window.
     webview.start(gui="edgechromium" if sys.platform == "win32" else None,
                   debug=False, private_mode=True)
+
+
+def print_macos_pdf(data: bytes, width: float, height: float, name: str) -> bool:
+    # Present the print panel on the AppKit thread.
+    import ctypes
+    import AppKit as appkit
+    import objc
+    from Foundation import NSData
+
+    ctypes.CDLL("/System/Library/Frameworks/PDFKit.framework/PDFKit")
+    document = objc.lookUpClass("PDFDocument").alloc().initWithData_(NSData.dataWithBytes_length_(data, len(data)))
+    if document is None:
+        raise NativeWindowError("Could not open the prepared PDF.")
+    info = appkit.NSPrintInfo.sharedPrintInfo().copy()
+    info.setOrientation_(appkit.NSPaperOrientationPortrait)
+    info.setPaperSize_(tuple(sorted((width, height))))
+    if width > height:
+        info.setOrientation_(appkit.NSPaperOrientationLandscape)
+    info.setLeftMargin_(0)
+    info.setRightMargin_(0)
+    info.setTopMargin_(0)
+    info.setBottomMargin_(0)
+    attributes = info.dictionary()
+    for key, value in (("NSPrintPagesAcross", 1), ("NSPrintPagesDown", 1), ("NSPrintScalingFactor", 1.0),
+                       ("NSPrintAllPages", True), ("NSPrintHeaderAndFooter", False)):
+        attributes.setObject_forKey_(value, getattr(appkit, key, key))
+    operation = document.printOperationForPrintInfo_scalingMode_autoRotate_(info, 0, False)
+    if operation is None:
+        raise NativeWindowError("Could not prepare a system print operation.")
+    operation.setJobTitle_(name)
+    operation.setShowsPrintPanel_(True)
+    operation.setShowsProgressPanel_(True)
+    return bool(operation.runOperation())
 
 
 def _run_qt(url: str, origin: str, loaded: Callable | None, prepare_close: CloseRequest | None,

@@ -92,22 +92,29 @@ def stage():
     (ROOT / ".v54-recovered-imports.json").write_text(json.dumps(sorted(imports)), encoding="utf-8")
     # Use platform-native wheels, never the extracted macOS shared libraries.
     req = ROOT / "requirements.txt"
-    req.write_text(req.read_text(encoding="utf-8") + "\nPillow==13.0.0\npyphen==0.17.2\npypdfium2==5.13.0\n", encoding="utf-8")
+    requirements = req.read_text(encoding="utf-8")
+    pins = ("Pillow==13.0.0", "pyphen==0.17.2", "pypdfium2==5.13.0")
+    req.write_text(requirements.rstrip() + "\n" + "".join(pin + "\n" for pin in pins
+                   if pin not in requirements.splitlines()), encoding="utf-8")
     spec = ROOT / "xotira.spec"
     s = spec.read_text(encoding="utf-8")
     anchor = 'hidden = collect_submodules("cryptography.hazmat.primitives.kdf") + ["yaml"]'
     assert s.count(anchor) == 1
-    s = s.replace(anchor, anchor + '\nimport json\nfrom pathlib import Path\nhidden += json.loads(Path(".v54-recovered-imports.json").read_text())\nhidden += collect_submodules("pypdfium2")')
+    s = s.replace(anchor, anchor + '\nimport json\nfrom pathlib import Path\nhidden += json.loads(Path(".v54-recovered-imports.json").read_text())')
+    if 'hidden += collect_submodules("pypdfium2")' not in s:
+        s = s.replace(anchor, anchor + '\nhidden += collect_submodules("pypdfium2")')
     anchor = ' + voice_data,\n    binaries=voice_binaries,'
-    assert s.count(anchor) == 1
-    s = s.replace(anchor, ' + voice_data + collect_data_files("pyphen") + collect_data_files("pypdfium2_raw") + copy_metadata("pypdfium2"),\n    binaries=voice_binaries + collect_dynamic_libs("pypdfium2_raw"),')
+    if 'collect_data_files("pypdfium2_raw")' not in s:
+        assert s.count(anchor) == 1
+        s = s.replace(anchor, ' + voice_data + collect_data_files("pyphen") + collect_data_files("pypdfium2_raw") + copy_metadata("pypdfium2"),\n    binaries=voice_binaries + collect_dynamic_libs("pypdfium2_raw"),')
     spec.write_text(s, encoding="utf-8")
     if "--android" in sys.argv:
         gradle = ROOT / "android/app/build.gradle"
         s = gradle.read_text(encoding="utf-8")
         anchor = 'install("cmudict==1.1.3")'
-        assert s.count(anchor) == 1
-        s = s.replace(anchor, anchor + '; install("Pillow==11.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0"); options("--find-links", rootProject.file("pdf-wheels").absolutePath)')
+        if 'install("pypdfium2==5.13.0")' not in s:
+            assert s.count(anchor) == 1
+            s = s.replace(anchor, anchor + '; install("Pillow==11.0.0"); install("pyphen==0.17.2"); install("pypdfium2==5.13.0"); options("--find-links", rootProject.file("pdf-wheels").absolutePath)')
         gradle.write_text(s, encoding="utf-8")
     print(f"Verified and staged {len(modules)} application modules for isolated native QA")
 
