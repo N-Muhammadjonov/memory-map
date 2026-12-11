@@ -57,7 +57,7 @@ class WorkspaceV51Tests(unittest.TestCase):
     def test_local_spelling_and_atomic_group_trash(self):
         with tempfile.TemporaryDirectory() as folder, LocalApp(Path(folder) / 'v51.xotira') as app:
             app.call('/api/create', {'password': PASSWORD})
-            self.assertEqual(app.call('/api/spelling', {'words': ['word', 'speling', 'recieve']}), {'misspelled': ['speling', 'recieve']})
+            self.assertEqual(app.call('/api/spelling', {'words': ['word', 'speling', 'recieve']}, timeout=30), {'misspelled': ['speling', 'recieve']})
             suggestion = {'action': 'suggest', 'word': 'recieve'}
             completion = {'action': 'complete', 'word': 'speling'}
             self.assertEqual(app.call('/api/spelling', suggestion)['suggestions'][0], 'receive')

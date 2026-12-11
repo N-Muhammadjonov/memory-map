@@ -71,6 +71,11 @@ jobs:
             echo "Intel cryptography must not depend on a conflicting dynamic OpenSSL library."
             exit 1
           fi
+      - name: Check Intel runner disk before tests
+        if: matrix.name == 'MemoryMap-macos-x64'
+        run: |
+          python -m pip cache purge
+          df -h "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
       - run: python scripts/prepare_spelling.py
       - run: python -m unittest discover -s tests
       - name: Verify actual native desktop window

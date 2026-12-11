@@ -90,7 +90,7 @@ def check_spelling_interactions(page):
     page.keyboard.type("today")
     expect(paragraph).to_have_text("spelling, library today")
 
-    # Both dictionaries apply in a single note. Keep proper names unmarked.
+    # Only English is checked in a mixed note; Uzbek and names are untouched.
     mixed = "Hello world! Nurmuhammad, bugun yaxshi. Maktabda o'quvchlar bor. Please check the spelingg and qzxqzxqz. "
     mixed_request_start = len(spell_requests)
     make_note(page, "Mixed spelling and formatting", mixed)
@@ -105,13 +105,13 @@ def check_spelling_interactions(page):
     page.click("#reader-path")
     page.wait_for_function("""() => {
         const words = [...(CSS.highlights.get('mm-spelling') || [])].map(range => range.toString());
-        return words.includes('spelingg') && words.includes('qzxqzxqz') && words.some(word => word === "o'quvchlar");
+        return words.includes('spelingg') && words.includes('qzxqzxqz');
     }""")
     marks = spelling_marks(page)
-    assert set(word.lower() for word in marks) == {"spelingg", "qzxqzxqz", "o'quvchlar"}, (marks, paragraph.inner_html())
+    assert set(word.lower() for word in marks) == {"spelingg", "qzxqzxqz"}, (marks, paragraph.inner_html())
     submitted = {word.lower() for _, body in spell_requests[mixed_request_start:]
                  for word in body.get("words", [body["word"]] if "word" in body else [])}
-    assert {"bugun", "yaxshi", "o'quvchlar"} <= submitted, submitted
+    assert not {"bugun", "yaxshi", "o'quvchlar", "maktabda", "bor"} & submitted, submitted
     assert "nurmuhammad" not in submitted, submitted
     with page.expect_response(lambda response: response.url.endswith("/api/spelling") and
                               response.request.post_data_json == {"action": "suggest", "word": "qzxqzxqz"}) as lookup:

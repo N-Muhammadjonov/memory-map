@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {NoteGraph} from "../web/graph.js";
 import {imageLayout, imageLayoutSuffix} from "../web/note-image.js";
-import {checkableSpellToken} from "../web/spelling.js";
+import {checkableSpellToken, acceptsEnglish} from "../web/spelling.js";
 import {readStoredInlineStyle, storedSize, storedHighlight} from "../web/inline-format.js";
 
 test("node picking follows paint order before considering padding", () => {
@@ -41,7 +41,10 @@ test("fractional sizes, additional fonts and exact highlights round trip", () =>
   assert.equal(readStoredInlineStyle('<span data-mm-size="999">text</span>'),null);
 });
 
-test("name and abbreviation tokens are left intact while both languages reach the dictionaries", () => {
-  for (const word of ["o’quvchi","oʻquvchi","taʼlim","maktbda","recieve","can't"]) assert(checkableSpellToken(word),word);
-  for (const word of ["Nurmuhammad","Shahzod","IELTS","word2","file/path"]) assert(!checkableSpellToken(word),word);
+test("English spelling ignores Uzbek, names and abbreviations", () => {
+  for (const word of ["recieve","can't","dog's","learning","speling","similar"]) assert(checkableSpellToken(word),word);
+  for (const word of ["o’quvchi","oʻquvchi","taʼlim","maktbda","bugun","yaxshi","Nurmuhammad","Shahzod","IELTS","word2","file/path"]) assert(!checkableSpellToken(word),word);
+  assert(acceptsEnglish("spelingg","Please check the spelingg and qzxqzxqz."));
+  assert(acceptsEnglish("recieve","recieve"));
+  assert(!acceptsEnglish("nomaelum","Bugun nomaelum so'zlar bor"));
 });

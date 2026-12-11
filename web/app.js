@@ -17,7 +17,7 @@ import {FileViewer, fileLabel, fileType, usesInlineDocument} from "./viewer.js";
 import {materialRoot} from "./material-format.js";
 import {extractOutline, frontmatterLength, splitFrontmatter} from "./markdown.js?v=55";
 import {folderPacket, folderTree, droppedFolders, sortSidebarNotes, canReorderSidebarNote} from "./folder.js?v=54-sidebar1";
-import {LocalSpelling} from "./spelling.js?v=55";
+import {LocalSpelling} from "./spelling.js?v=55-fix1";
 import {mergeSavedAttachments, resizePane, setupDrawing} from "./note-tools.js?v=54-draw2";
 import {renderProperties} from "./properties.js";
 import {NotionEditor} from "./notion-editor.js?v=55";
@@ -357,6 +357,8 @@ function saved(message, error = false) {
 function gateError(message) {
   $("gate-error").textContent = message;
   $("gate-error").hidden = !message;
+  const recovery = $("recover-properties");
+  if (recovery) recovery.hidden = !(state.exists && message.startsWith("Note property authentication failed.") && $("recover-wrap").hidden);
 }
 
 function showGate({exists, authenticated = state.accountAuthenticated, message = ""}) {
@@ -438,6 +440,8 @@ function showGate({exists, authenticated = state.accountAuthenticated, message =
   $("mind-search").value = "";
   $("file-menu").open = false;
   $("backup-status").textContent = "";
+  $("vault-property-warning").hidden = true;
+  $("vault-property-warning").textContent = "";
   status("");
   state.graphItems = [];
   state.graphGroup = "";
@@ -2208,7 +2212,14 @@ function imageControl(file, label, slot) {
 function syncPageProps() {
   const meta = noteFields(state.note);
   const disabled = Boolean(state.note?.trashed || state.note?.locked);
-  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "prop-reminder", "note-add-attachment", "ribbon-attach"]) {
+  const protectedFields = Boolean(state.note?.entity?.propertyWarning);
+  const warning = $("property-recovery-note");
+  warning.hidden = !protectedFields;
+  warning.textContent = protectedFields ? "Some note properties could not be read. The original encrypted record is preserved; property editing is disabled until a verified backup is restored." : "";
+  for (const id of ["prop-status", "prop-priority", "prop-due", "prop-type", "cycle-cover", "note-relations"]) {
+    $(id).disabled = disabled || protectedFields;
+  }
+  for (const id of ["prop-reminder", "note-add-attachment", "ribbon-attach"]) {
     $(id).disabled = disabled;
   }
   $("prop-type").value = meta.type;
@@ -2986,6 +2997,10 @@ async function updateStatus() {
   if (!metadata.authenticated) renderGoogleLogin(metadata.googleLogin);
   if (!state.unlocked) return metadata;
   if (!metadata.unlocked) { showGate(metadata); return metadata; }
+  const protectedCount = Number(metadata.protectedProperties) || 0;
+  const propertyWarning = $("vault-property-warning");
+  propertyWarning.hidden = !protectedCount;
+  propertyWarning.textContent = protectedCount ? `${protectedCount} note(s) have protected properties. Original encrypted records preserved.` : "";
   const changed = state.lastBackup !== metadata.lastBackup;
   state.lastBackup = metadata.lastBackup;
   const backupTime = state.lastBackup ? new Date(state.lastBackup).toLocaleString() : "";
@@ -3341,20 +3356,23 @@ $("recover-toggle")?.addEventListener("click", () => {
 $("unlock").addEventListener("submit", async e => {
   e.preventDefault();
   const recovering = Boolean($("recover-wrap") && !$("recover-wrap").hidden);
+  const recoverProperties = !recovering && state.exists && e.submitter?.id === "recover-properties";
   const password = $("password").value;
   if (!recovering && !state.exists && password !== $("confirmation").value) { gateError("Passwords do not match."); return; }
-  $("unlock-button").disabled = true; gateError("");
+  $("unlock-button").disabled = true;
+  $("recover-properties").disabled = true;
+  gateError("");
   try {
     if (recovering) {
       await request("/recover", {
         body: {recoveryKey: $("recovery-key-input").value.trim(), newPassword: $("recovery-new-pw").value},
       });
     } else {
-      await request(state.exists ? "/unlock" : "/create", {body: {password}});
+      await request(state.exists ? "/unlock" : "/create", {body: {password, ...(recoverProperties ? {recoverProperties: true} : {})}});
     }
     await showWorkspace();
   } catch (err) { gateError(err.message); }
-  finally { $("unlock-button").disabled = false; }
+  finally { $("unlock-button").disabled = false; $("recover-properties").disabled = false; }
 });
 
 function emergencyLockNow() {

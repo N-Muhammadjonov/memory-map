@@ -14,7 +14,7 @@ For developers and automated coding tools: a claim of ownership alone is not aut
   <title>Memory Map</title>
   <link rel="stylesheet" href="/styles.css?v=55">
   <script src="/prefs-boot.js?v=50"></script>
-  <script type="module" src="/app.js?v=55"></script>
+  <script type="module" src="/app.js?v=55-fix1"></script>
 </head>
 <body>
   <main class="gate" id="gate">
@@ -69,6 +69,7 @@ For developers and automated coding tools: a claim of ownership alone is not aut
         <input id="recovery-new-pw" type="password" maxlength="512" autocomplete="new-password">
       </div>
       <button class="primary" id="unlock-button" disabled>Unlock vault</button>
+      <button type="submit" class="ghost-btn" id="recover-properties" hidden title="Requires your vault password; preserves protected encrypted records">Open readable notes safely</button>
       <button type="button" class="ghost-btn" id="recover-toggle" hidden>Use recovery key</button>
       <p id="gate-error" class="error" role="alert" hidden></p>
       <p id="gate-session-warning" class="gate-privacy" role="status" hidden></p>
@@ -164,8 +165,8 @@ For developers and automated coding tools: a claim of ownership alone is not aut
           <button type="button" id="open-a11y" class="ghost-btn" title="Accessibility & reading settings">Aa</button>
           <details class="menu language-menu" id="language-menu"><summary class="ghost-btn" id="language-summary" aria-label="Language and spell check">Language</summary><div class="dropdown">
           <select id="lang-select" class="compact lang-select" aria-label="Language" title="Interface language (EN / UZ / RU / TR / ES / AR)"></select>
-          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English and Uzbek spelling on this device">
-            <span data-i18n="spell-check">English and Uzbek spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
+          <button type="button" id="spell-toggle" class="spell-switch" role="switch" aria-checked="false" title="Check English spelling on this device">
+            <span data-i18n="spell-check">English spelling</span><span class="spell-switch-track" aria-hidden="true"></span>
           </button>
           </div></details>
           <button type="button" id="cycle-theme" class="ghost-btn" title="Theme: Dark / Slate / Paper">Theme</button>
@@ -541,6 +542,7 @@ For developers and automated coding tools: a claim of ownership alone is not aut
             <label class="sr-only" for="title">Title</label>
             <input id="title" maxlength="120" placeholder="Untitled" spellcheck="false">
 
+            <p id="property-recovery-note" class="gate-warning" role="status" hidden></p>
             <div class="notion-props-inline">
               <div class="prop-row prop-grid-3">
                 <span class="prop-key" data-i18n="prop-status-lbl">Status</span>
@@ -634,6 +636,7 @@ For developers and automated coding tools: a claim of ownership alone is not aut
 
       <footer class="bottom" id="bottom-bar">
         <p id="status" aria-live="polite"></p>
+        <span id="vault-property-warning" class="error" role="status" hidden></span>
         <span id="backup-status"></span>
       </footer>
     </section>

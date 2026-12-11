@@ -19,7 +19,7 @@ from app import Server
 from account_fixture import fixture_account
 from brain_sdk import XotiraBrain
 from portable_archive import SNAPSHOT, restore_snapshot
-from vault import Vault, VaultError
+from vault import Vault, VaultError, seal
 
 PASSWORD = "structure-test-password"
 
@@ -156,6 +156,74 @@ class FoundationTests(unittest.TestCase):
             self.vault.unlock(PASSWORD, create=False)
         self.assertIsNone(self.vault.cipher)
         self.assertEqual(self.vault.entities, {})
+
+    def test_v55_legacy_properties_preserved_across_reopens(self) -> None:
+        self.vault.update_entity(self.first, 0, {"status": "done"})
+        self.vault.update_entity(self.second, 0, {"priority": "high"})
+        raw = seal(self.vault.require_unlocked(),
+                   json.dumps({"status": "done", "oldCustomField": "keep this", "priority": 9}).encode(),
+                   self.vault._context("entity", self.first, 1))
+        with self.vault.connection() as db, db:
+            db.execute("UPDATE entity_fields SET sealed = ? WHERE note_id = ?", (raw, self.first))
+            db.execute("DROP TABLE attachment_history")
+        self.vault.lock()
+        for _ in range(3):
+            self.vault.unlock(PASSWORD, create=False)
+            self.assertEqual(self.vault.property_issues, {self.first: "unsupported_fields"})
+            self.assertEqual(self.vault.entity(self.first)["fields"], {"status": "done"})
+            self.assertEqual(self.vault.entity(self.second)["fields"], {"priority": "high"})
+            self.assertEqual(self.vault.get_note(self.first)["body"], "## Notes\nThe unique reference is quaternion.\r\n- [ ] Verify.")
+            with self.assertRaises(VaultError):
+                self.vault.update_entity(self.first, 1, {"priority": "low"})
+            self.assertEqual(self.vault.migrate_legacy_entities({self.first: {"priority": "low"}})["invalid"], 1)
+            with self.vault.connection() as db:
+                self.assertEqual(db.execute("SELECT sealed FROM entity_fields WHERE note_id = ?", (self.first,)).fetchone()[0], raw)
+                self.assertIsNotNone(db.execute("SELECT name FROM sqlite_schema WHERE name='attachment_history'").fetchone())
+            self.vault.lock()
+            self.assertEqual(self.vault.property_issues, {})
+        self.vault.unlock(PASSWORD, create=False)
+        self.vault.update_entity(self.second, 1, {"priority": "med"})
+        self.vault.trash_notes([self.first])
+        with self.assertRaises(VaultError):
+            self.vault.delete_trashed()
+        with self.vault.connection() as db:
+            self.assertEqual(db.execute("SELECT sealed FROM entity_fields WHERE note_id = ?", (self.first,)).fetchone()[0], raw)
+
+    def test_v55_explicit_recovery_does_not_accept_damaged_ciphertext(self) -> None:
+        self.vault.update_entity(self.first, 0, {"status": "done"})
+        self.vault.update_entity(self.second, 0, {"priority": "high"})
+        self.vault.lock()
+        raw = b"\x00" * 48
+        with self.vault.connection() as db, db:
+            db.execute("UPDATE entity_fields SET sealed = ? WHERE note_id = ?", (raw, self.first))
+        with self.assertRaisesRegex(VaultError, "Note property authentication failed"):
+            self.vault.unlock(PASSWORD, create=False)
+        self.assertIsNone(self.vault.cipher)
+        with self.assertRaises(VaultError):
+            self.vault.unlock("wrong password", create=False, recover_properties=True)
+        self.vault.next_unlock = 0
+        self.vault.unlock(PASSWORD, create=False, recover_properties=True)
+        self.assertEqual(self.vault.entity(self.first),
+                         {"revision": 1, "fields": {}, "propertyWarning": "authentication_failed"})
+        self.assertEqual(self.vault.entity(self.second)["fields"], {"priority": "high"})
+        self.assertIn("quaternion", self.vault.get_note(self.first)["body"])
+        with self.assertRaises(VaultError):
+            self.vault.update_entity(self.first, 1, {"status": "note"})
+        with self.assertRaises(VaultError):
+            self.vault.restore_history(self.first, "entity", 0, 1)
+        self.vault.update_entity(self.second, 1, {"priority": "med"})
+        server = self.serve()
+        status, body = self.request(server, "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["protectedProperties"], 1)
+        snapshot = self.root / "protected.xotira"
+        self.vault.backup(snapshot)
+        with closing(sqlite3.connect(snapshot)) as db:
+            self.assertEqual(db.execute("SELECT sealed FROM entity_fields WHERE note_id = ?", (self.first,)).fetchone()[0], raw)
+        self.vault.lock()
+        self.assertEqual(self.vault.property_issues, {})
+        with self.assertRaises(VaultError):
+            self.vault.unlock(PASSWORD, create=False)
 
     def test_relationships_search_and_history(self) -> None:
         self.vault.update_entity(self.first, 0, {"type": "project", "relationships": [

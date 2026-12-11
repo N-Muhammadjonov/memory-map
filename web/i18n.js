@@ -383,27 +383,27 @@ Object.assign(DICT.uz, {
 });
 
 Object.assign(DICT.en, {
-  "spell-check": "English and Uzbek spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
+  "spell-check": "English spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
 });
 
 Object.assign(DICT.uz, {
-  "spell-check": "Inglizcha va o‘zbekcha imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
+  "spell-check": "Inglizcha imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
 });
 
 Object.assign(DICT.ru, {
-  "spell-check": "Английская и узбекская орфография", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
+  "spell-check": "Английская орфография", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
 });
 
 Object.assign(DICT.tr, {
-  "spell-check": "İngilizce ve Özbekçe yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
+  "spell-check": "İngilizce yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
 });
 
 Object.assign(DICT.es, {
-  "spell-check": "Ortografía inglesa y uzbeka", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
+  "spell-check": "Ortografía inglesa", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
 });
 
 Object.assign(DICT.ar, {
-  "spell-check": "التدقيق الإملائي للإنجليزية والأوزبكية", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
+  "spell-check": "التدقيق الإملائي للإنجليزية", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
 });
 
 DICT.ru["fb-note"] = "Сообщение и выбранный снимок экрана отправляются вместе с версией приложения и платформой.";

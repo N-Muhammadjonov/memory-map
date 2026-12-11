@@ -6,7 +6,9 @@
 - The image editor uses the same undo and redo icons as the note editor.
 - The note editor keeps the typing cursor visible, including at list boundaries. The formatting toolbar remembers the note selection after a metadata field takes focus.
 - Rich-text paste preserves supported fonts, sizes, text colors, highlights and paragraph styles.
-- The offline spelling checker uses [Spylls](https://github.com/zverok/spylls), [SCOWL English dictionaries](https://github.com/wooorm/dictionaries/tree/main/dictionaries/en-GB), and the [Uzbek Hunspell dictionary](https://github.com/u2b3k/uz-hunspell). Latin-script English and Uzbek can share a note. The checker leaves capitalized name candidates and acronyms alone.
+- English-only offline spelling uses [Spylls](https://github.com/zverok/spylls) and American/British English dictionaries. Recognizable Uzbek text, capitalized name candidates and acronyms are excluded, not corrected.
+- Existing vaults can open with authenticated legacy property formats without replacing their original encrypted records. Unauthenticated property ciphertext requires explicit password-authenticated safe opening; affected properties and permanent deletion are blocked, and the app displays a warning.
+- Added repeated legacy-vault reopen and damaged-property recovery regressions, and gave the cold spelling HTTP test a bounded 30-second deadline.
 
 ## Source build
 

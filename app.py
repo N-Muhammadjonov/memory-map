@@ -853,6 +853,7 @@ class Handler(BaseHTTPRequestHandler):
                 "backupError": self.server.backup_error if signed_in else "",
                 "lastBackup": self.server.last_backup if signed_in else "",
                 "automaticBackup": signed_in and self.server.backup_dir is not None,
+                "protectedProperties": len(vault.property_issues) if signed_in and vault.cipher is not None else 0,
             })
             return
         if route == "/api/account":
@@ -885,7 +886,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route in {"/api/unlock", "/api/create"} and post:
             self.server.session_status()
-            vault.unlock(body.get("password"), create=route == "/api/create")
+            vault.unlock(body.get("password"), create=route == "/api/create",
+                         recover_properties=route == "/api/unlock" and body.get("recoverProperties") is True)
             self.server.restore_backup_status()
             self.write_json({"ok": True})
             return

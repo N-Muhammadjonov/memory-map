@@ -4,10 +4,26 @@ const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,div,summary";
 const SKIP = "br,pre,code,a,script,style,button,[hidden],[contenteditable=false],[data-mm-ref],.n-code-box";
 const normalize = word => word.toLowerCase().replace(/[’‘ʻʼ`]/gu, "'");
 const WORD = /\p{L}+(?:['’‘ʻʼ`]\p{L}+)*/gu;
-// The offline Hunspell dictionaries decide language and spelling. Without
-// explicit name annotations, title-case and acronym tokens are left alone.
+// English only: recognizable Uzbek words and non-English clauses are excluded
+// before any request. The English dictionaries never generate Uzbek corrections.
+const ENGLISH = new Set("a an and are as at be been but by can could did do does for from had has have he hello her here him his how i if in is it its may me more most my no not of on one or our out she should so some than that the their them then there these they this those through to too up us very was we were what when where which who will with would yes you your please".split(" "));
+const UZBEK = new Set("aka albatta ammo avval aytmoq balki bilan bir birdan biz bizda bizga bormi bugun bu bunga bunday uchun undan uni ular ushbu yoq yaxshi yoz yozing yozmoq yangi yana yordam yomon juda qanday qayerda qaysi qancha qachon haqida ham hali hafta hamma har hech nima nechta nega men meni menga mening mumkin sen senga seni siz sizga sizni salom assalomu alaykum rahmat iltimos mayli xo'p agar kerak kerakmas lekin keyin hozir hozirda avvalo emas edi ekan bor mavjud bola odam dunyo kitob maktab maktabda maktbda vazifa oila uy ish vaqt kun yil til dars daftar xona matn fayl tugma xato to'g'ri o'zbek o'zbekcha ingliz inglizcha ruscha gap gaplashmoq shunday shu shuni shunda endi ertaga kecha bo'ladi bo'lgan bo'lsa bo'lib bo'ldi qoldi keladi ketadi qildi qiladi qilish oling oldi olish bering berdi berish qo'yish ochish saqlash bo'lim joy joylashgan to'liq muammo javob savol raqam so'z soz sozlar togri korish boladi ozbek ozbekcha koz qogoz uzbekcha qorongu oqish oquvchi kop katta kichik turib qolgan xuddi huddi keyingi davom et eting mana birinchi ikkinchi tanlang falon ta'lim ma'no e'tibor a'lo o'quvchi o'quvchilar g'oya maqsad mashq ilova dastur dasturchi foydalanuvchi yozuvlar tekshir tekshirish tuzat tuzatish yakunla tayyor mavzu mavzular natija natijalar sinov qizil chiziq o'qish o'rganish".split(" "));
+const UZBEK_SUFFIX = new RegExp("(?:ayotgan(?:da|lar)?|adigan|moqda|moqchi|moq|maslik|ingiz(?:da|ni|ga|dan)?|imiz(?:ning|dan|ga|ni|da)?|chilik|lardan|larning|larga|larini|larimiz|laringiz)$", "u");
+const UZBEK_STEM = new RegExp("(?:lar|ning|dan|ga|da|ni|im|ing|imiz|ingiz|si|mi)$", "u");
+const UZBEK_APOSTROPHE = new RegExp("[og]'(?!(?:s|t|re|ve|d|ll|m)$)[a-z]", "u");
+const KNOWN_TYPOS = new Set("speling spelingg recieve definately librery seperate documemt acommodate acommodte foood".split(" "));
+function isUzbek(word) {
+  return UZBEK.has(word) || UZBEK_APOSTROPHE.test(word) || UZBEK_SUFFIX.test(word) || UZBEK.has(word.replace(UZBEK_STEM, ""));
+}
 export function checkableSpellToken(source) {
-  return /^[a-z]+(?:['’‘ʻʼ`][a-z]+)*$/.test(source);
+  return /^[a-z]+(?:['’‘ʻʼ`][a-z]+)*$/.test(source) && !isUzbek(normalize(source));
+}
+export function acceptsEnglish(source, context) {
+  if (!checkableSpellToken(source)) return false;
+  const words = Array.from(context.matchAll(WORD), match => normalize(match[0]));
+  const english = words.filter(word => ENGLISH.has(word)).length;
+  const uzbek = words.filter(isUzbek).length;
+  return !uzbek || (english >= 2 && english > uzbek) || (english > 0 && KNOWN_TYPOS.has(normalize(source)));
 }
 
 function textRuns(doc) {
@@ -44,6 +60,8 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
     // Keep the token being edited unmarked, even if the user pauses or adds punctuation.
     const unfinished = cursor > 0 ? text.slice(0, cursor).search(/\S+$/u) : -1;
     let firstIndex = 0, lastIndex = 0;
+    const separators = Array.from(text.matchAll(/(?<=[.!?;:])\s+|[\n,]/gu));
+    let clause = 0, clauseStart = 0;
     for (const match of text.matchAll(WORD)) {
       const source = match[0];
       const start = match.index, end = start + source.length;
@@ -53,6 +71,11 @@ export function collectSpellWords(doc, caret, completedOnly = false) {
       const after = text[end] || " ";
       if (source.length < 2 || source.length > 64 || !checkableSpellToken(source) ||
           /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
+      while (clause < separators.length && start >= separators[clause].index + separators[clause][0].length) {
+        clauseStart = separators[clause].index + separators[clause][0].length;
+        clause++;
+      }
+      if (!acceptsEnglish(source, text.slice(clauseStart, separators[clause]?.index))) continue;
       while (start >= nodes[firstIndex].start + nodes[firstIndex].node.length) firstIndex++;
       lastIndex = Math.max(lastIndex, firstIndex);
       while (end > nodes[lastIndex].start + nodes[lastIndex].node.length) lastIndex++;

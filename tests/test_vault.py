@@ -41,14 +41,15 @@ class LocalApp:
         self.process.wait(timeout=5)
         self.process.stdout.close()
 
-    def call(self, path: str, body: dict | None = None, *, auth: bool = True, raw: bool = False):
+    def call(self, path: str, body: dict | None = None, *, auth: bool = True, raw: bool = False,
+             timeout: float = 10):
         headers = {"Authorization": f"Bearer {self.token}"} if auth else {}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers.update({"Origin": self.origin, "Content-Type": "application/json"})
         request = Request(self.origin + path, data, headers)
-        with urlopen(request, timeout=10) as response:
+        with urlopen(request, timeout=timeout) as response:
             return response.read() if raw else json.load(response)
 
     def upload(self, note_id: str, name: str, data: bytes, *, auth: bool = True) -> dict:

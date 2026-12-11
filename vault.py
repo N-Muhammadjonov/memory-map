@@ -306,6 +306,7 @@ class Vault:
         self.unlocked_notes: set[str] = set()
         self.topic_cache: dict[str, tuple[int, list[str]]] = {}
         self.entities: dict[str, dict[str, Any]] = {}
+        self.property_issues: dict[str, str] = {}
         self.last_activity = 0.0
         self.unpublished_hook = None
         self._passive = threading.local()
@@ -397,13 +398,14 @@ class Vault:
         self.unlocked_notes.clear()
         self.topic_cache.clear()
         self.entities.clear()
+        self.property_issues.clear()
         self.search_cache = None
         self.vault_id = b""
 
     def _context(self, purpose: str, record: str = "", revision: int = 0) -> bytes:
         return b"Xotira/1/" + self.vault_id + f"/{purpose}/{record}/{revision}".encode("ascii")
 
-    def unlock(self, password: Any, *, create: bool) -> None:
+    def unlock(self, password: Any, *, create: bool, recover_properties: bool = False) -> None:
         if not isinstance(password, str) or not password or len(password) > 512:
             raise VaultError("Enter a password of up to 512 characters.")
         self.status()
@@ -452,28 +454,50 @@ class Vault:
             tables = {row[0] for row in database.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
         if not {"entity_fields", "entity_history", "note_history", "legacy_entity_fields"}.issubset(tables):
             snapshot = self.path.with_name(self.path.name + ".pre-structure-" + uuid4().hex[:8] + ".xotira")
-            self.backup(snapshot)
+            self.backup(snapshot, strip_ai=False)
             with self.connection() as database, database:
                 database.execute("BEGIN IMMEDIATE")
                 for statement in STRUCTURE_SCHEMA:
                     database.execute(statement)
         with self.connection() as database, database:
+            database.execute("BEGIN IMMEDIATE")
             database.execute(DRAWING_SCHEMA)
             database.execute(MARKUP_SCHEMA)
             database.execute(ATTACHMENT_HISTORY_SCHEMA)
             entities = {}
+            property_issues = {}
             for note_id, revision, encrypted in database.execute("SELECT note_id, revision, sealed FROM entity_fields"):
                 context = b"Xotira/1/" + vault_id + f"/entity/{note_id}/{revision}".encode("ascii")
                 try:
-                    fields = json.loads(unseal(cipher, encrypted, context))
-                    if not isinstance(fields, dict):
+                    plain = unseal(cipher, encrypted, context)
+                except (InvalidTag, TypeError, ValueError) as error:
+                    # Never treat unauthenticated ciphertext as a valid record.
+                    # Only an explicit, password-authenticated recovery request
+                    # may open the remaining independently authenticated notes.
+                    if not recover_properties:
+                        self.lock()
+                        raise VaultError("Note property authentication failed. You can open readable notes safely or restore an encrypted backup.", 422) from error
+                    property_issues[note_id] = "authentication_failed"
+                    entities[note_id] = {"revision": revision, "fields": {}}
+                    continue
+                fields = {}
+                try:
+                    stored = json.loads(plain)
+                    if not isinstance(stored, dict):
                         raise ValueError("Invalid stored fields")
-                    fields = {name: clean_field(name, value) for name, value in fields.items()}
-                except (InvalidTag, ValueError, TypeError) as error:
-                    self.lock()
-                    raise VaultError("Note properties are damaged. Check the encrypted backup.") from error
+                except (ValueError, TypeError):
+                    property_issues[note_id] = "unsupported_fields"
+                else:
+                    # Expose only supported fields; preserve every byte of the
+                    # original authenticated record, including unknown fields.
+                    for name, value in stored.items():
+                        try:
+                            fields[name] = clean_field(name, value)
+                        except (ValueError, TypeError):
+                            property_issues[note_id] = "unsupported_fields"
                 entities[note_id] = {"revision": revision, "fields": fields}
         self.vault_id, self.cipher, self._master_key, self.notes, self.entities = vault_id, cipher, key, notes, entities
+        self.property_issues = property_issues
         self.last_activity = time.monotonic()
         from ai_providers import compact, migrate
 
@@ -710,7 +734,14 @@ class Vault:
                 "relationships": relationships}
 
     def entity(self, note_id: str) -> dict[str, Any]:
-        return self.entities.get(note_id, {"revision": 0, "fields": {}})
+        entity = self.entities.get(note_id, {"revision": 0, "fields": {}})
+        if note_id in self.property_issues:
+            return {**entity, "propertyWarning": self.property_issues[note_id]}
+        return entity
+
+    def _require_writable_properties(self, note_id: str) -> None:
+        if note_id in self.property_issues:
+            raise VaultError("These note properties are protected to preserve the original encrypted record. Restore a verified backup before editing them.", 409)
 
     def relationships(self, notes: list[Note]) -> list[dict[str, str]]:
         active = {note.id for note in notes}
@@ -729,6 +760,7 @@ class Vault:
 
     def _store_entity(self, database: sqlite3.Connection, cipher: AESGCM, note_id: str,
                       revision: int, fields: dict[str, Any]) -> dict[str, Any]:
+        self._require_writable_properties(note_id)
         database.execute(
             """INSERT INTO entity_history SELECT note_id, revision, sealed FROM entity_fields
                WHERE note_id = ?""", (note_id,),
@@ -749,6 +781,7 @@ class Vault:
         self.require_note_unlocked(note_id)
         if note.trashed:
             raise VaultError("Restore the note to edit its properties.", 409)
+        self._require_writable_properties(note_id)
         current = self.entity(note_id)
         if type(expected) is not int or expected != current["revision"]:
             raise VaultError("Properties changed in another window. Try again.", 409)
@@ -790,6 +823,9 @@ class Vault:
                 note = self.notes.get(note_id)
                 if note is None or note.storage_only:
                     counts["missing"] += 1
+                    continue
+                if note_id in self.property_issues:
+                    counts["invalid"] += 1
                     continue
                 current = self.entity(note_id)
                 fields = dict(current["fields"])
@@ -852,6 +888,8 @@ class Vault:
     def restore_history(self, note_id: str, kind: str, revision: int, expected: Any, *,
                         commit: Callable[[sqlite3.Connection, Note], None] | None = None) -> dict[str, Any]:
         cipher = self.require_unlocked()
+        if kind == "entity":
+            self._require_writable_properties(note_id)
         details = self.history(note_id, kind, revision)
         if kind == "entity":
             fields = details["fields"]
@@ -1453,6 +1491,8 @@ class Vault:
             ids = [note.id]
         else:
             ids = [note.id for note in self.notes.values() if note.trashed and not note.storage_only]
+        if any(note_id in self.property_issues for note_id in ids):
+            raise VaultError("A selected note has protected properties. No notes or files were permanently deleted.", 409)
         files = [file["id"] for file in self.list_attachments(trashed=True)] if expected is None else []
         if not ids and not files:
             return []
