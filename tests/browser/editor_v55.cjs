@@ -29,7 +29,7 @@ const html = `<!doctype html>
     <div id="material-style-status"></div>
   </div>
 </div>
-<main id="notion-editor"></main><div id="slash" hidden></div><div id="bubble" hidden></div>`;
+<main id="notion-editor"></main><div id="slash" hidden></div><div id="bubble" hidden><select class="bubble-block-pick"><option value="">Block type</option><option value="ul">Bullet list</option></select></div>`;
 const address = "https://memorymap-fixture.test/";
 async function routeFixture(page) {
   await page.route("https://memorymap-fixture.test/**", async route => {
