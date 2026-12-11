@@ -31,8 +31,19 @@ function fontName(value) {
   return GENERIC_FONTS.has(name.toLowerCase()) ? name.toLowerCase() : isNoteFont(name) ? name : null;
 }
 
-function setRunStyles(element, parent, doc) {
-  const tag = element.tagName, css = element.style;
+function clipboardStyles(element, doc) {
+  const source = element.getAttribute("style");
+  if (!source || element.style.length) return element.style;
+  // Chromium blocks clipboard style attributes under the app's CSP. Parse
+  // the declarations on a detached element through CSSOM, then use only
+  // the supported values. The source CSS never enters the editor.
+  const style = doc.createElement("span").style;
+  style.cssText = source;
+  return style;
+}
+
+function setRunStyles(element, parent, doc, css = clipboardStyles(element, doc)) {
+  const tag = element.tagName;
   const weight = css.fontWeight;
   const decoration = css.textDecorationLine || css.textDecoration;
   const mark = element.dataset.hl || element.dataset.mmHl;
@@ -85,9 +96,10 @@ function convertClipboard(source, doc, startingStyle = {}) {
       return;
     }
     if (node.nodeType !== 1 || OMIT.has(node.tagName) || node.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
-        node.hasAttribute("hidden") || node.style.display === "none") return;
-    const tag = node.tagName;
-    const visual = setRunStyles(node, style, doc);
+        node.hasAttribute("hidden")) return;
+    const tag = node.tagName, css = clipboardStyles(node, doc);
+    if (css.display === "none" || css.visibility === "hidden") return;
+    const visual = setRunStyles(node, style, doc, css);
     let clean;
     if (BLOCKS.has(tag) || tag === "CODE") clean = doc.createElement(tag.toLowerCase());
     if (tag === "A") {
@@ -103,7 +115,7 @@ function convertClipboard(source, doc, startingStyle = {}) {
     }
     const target = clean || output;
     if (clean && ["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "LI"].includes(tag)) {
-      const align = node.style.textAlign || node.getAttribute("align");
+      const align = css.textAlign || node.getAttribute("align");
       if (/^(?:left|center|right|justify)$/.test(align || "")) clean.dataset.mmParagraph = encodeURIComponent(JSON.stringify({align}));
     }
     for (const child of node.childNodes) append(child, target, visual);
