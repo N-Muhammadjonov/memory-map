@@ -1657,7 +1657,12 @@ export class NotionEditor {
       syncRibbon();
     };
     document.addEventListener("selectionchange",()=>{if(!inEditorChrome(document.activeElement))captureFontRange();else syncRibbon();});
-    document.addEventListener("focusin",event=>{if(!inEditorChrome(event.target)&&!this.doc.contains(event.target)&&!materialRoot(event.target))this.resetFontRange();else syncRibbon();});
+    document.addEventListener("focusin", event => {
+      if (!inEditorChrome(event.target) && !this.doc.contains(event.target) && !materialRoot(event.target)) {
+        // Editing the note title is a separate task. Its ribbon actions must not restyle the note body.
+        this.resetFontRange(event.target.id === "title");
+      } else syncRibbon();
+    });
     document.getElementById("note-ribbon").addEventListener("pointerdown",event=>{if(!inEditorChrome(document.activeElement))captureFontRange();},true);
     const finishFormat = root => {
       if (root === this.doc) {this.emit();this.rememberBubbleSelection();this.updateBubble();}
@@ -1672,7 +1677,8 @@ export class NotionEditor {
       const material = inEditorChrome(document.activeElement) && fontTarget !== this.doc &&
         fontTarget?.isContentEditable && selectionFits(fontTarget, fontRange);
       const root = material ? fontTarget : noteIsTarget() ? this.doc : null;
-      const range = material ? fontRange.cloneRange() : root ? this.restoreNoteRange() || this.firstTextRange() : null;
+      const range = material ? fontRange.cloneRange() : root ? this.restoreNoteRange() ||
+        (document.activeElement === this.doc ? this.firstTextRange() : null) : null;
       if (!root || !range) return {selection, root:null};
       root.focus({preventScroll:true});
       selection.removeAllRanges();

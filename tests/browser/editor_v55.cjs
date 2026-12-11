@@ -12,7 +12,7 @@ const html = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/styles.css">
-<input id="fixture-tags" aria-label="Tags"><div id="note-ribbon" hidden>
+<input id="title" aria-label="Title"><input id="fixture-tags" aria-label="Tags"><div id="note-ribbon" hidden>
   <div class="note-format-ribbon">
     <select id="material-font"><option value="default">Default</option></select>
     <select id="font-size-select"></select>
@@ -239,6 +239,18 @@ async function checkRibbonFocus(browser, address) {
   assert.equal(await cursor.evaluate(el => getComputedStyle(el).opacity), "1");
   await page.keyboard.type("New ");
   assert.match(await page.locator(".notion-doc li").nth(1).textContent(), /^New Second bullet$/);
+
+  // Styling tools must not reuse a body selection while the title is being edited.
+  const paragraph = page.locator(".notion-doc p").first();
+  await paragraph.click();
+  await paragraph.evaluate(node => {
+    document.getSelection().setBaseAndExtent(node.firstChild, 0, node.firstChild, 2);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.locator("#title").fill("IELTS");
+  await page.locator("#font-size-select").selectOption("72");
+  assert.equal(await paragraph.locator("[data-mm-size='72']").count(), 0);
+  assert.equal(await paragraph.textContent(), "TO MAKE PROGRESS");
 
   // A fresh note must not be formatted using the selection from the previous note.
   await page.evaluate(() => {
