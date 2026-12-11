@@ -424,8 +424,6 @@ p, h1, h2, h3 { margin: 0; }
   font-size: .8rem;
 }
 .n-img-slot { min-inline-size: 0; max-inline-size: 100%; }
-.n-img-slot .embedded-image { max-inline-size: 100%; padding: 0; }
-.n-img-slot .embedded-image img { max-inline-size: 100%; block-size: auto; max-block-size: none; object-fit: contain; }
 .n-image-boundary { position: relative; min-block-size: 1.68em; cursor: text; }
 .notion-doc:not(:focus-within) .n-image-boundary.is-empty::before {
   content: "Type here";
@@ -2674,8 +2672,23 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 #calc-evaluate{min-height:42px;font-size:1.35rem;}
 .mm-image-rotation{width:min(800px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;}
 .mm-image-rotation canvas{display:block;max-width:100%;max-height:57vh;width:auto;height:auto;margin:10px auto;object-fit:contain;}
-.mm-rotatable-photo{display:flex;flex-direction:column;align-items:flex-start;gap:5px;max-width:100%;}
-.mm-rotatable-photo .mm-rotate-photo{font-size:.78rem;}
+.mm-note-image{position:relative;width:fit-content;max-width:100%;margin:8px 0;isolation:isolate;}
+.mm-note-image.image-ready{width:var(--mm-image-width);max-width:100%;}
+.mm-note-image .mm-image-surface{display:block;max-width:100%;touch-action:manipulation;}
+.mm-note-image.image-ready .mm-image-surface{position:absolute;inset:0;width:100%;padding:0;overflow:hidden;}
+.mm-note-image:not(.image-ready) img,.mm-note-image.image-ready .mm-image-surface>span{display:none;}
+.mm-note-image.image-ready img{position:absolute;top:50%;left:50%;max-width:none;max-height:none;display:block;object-fit:contain;}
+.mm-image-handle,.mm-image-rotate{position:absolute;z-index:1;visibility:hidden;touch-action:none;user-select:none;}
+.mm-image-handle{display:grid;place-items:center;width:30px;height:30px;min-height:0;padding:0;border:0;background:transparent;transform:translate(-50%,-50%);}
+.mm-image-handle::before{content:"";width:9px;height:9px;border:2px solid #1468cd;border-radius:50%;background:white;}
+.mm-image-handle:is(:hover,:focus-visible){background:transparent;}
+.mm-image-nw{left:0;top:0;cursor:nwse-resize;}
+.mm-image-ne{left:100%;top:0;cursor:nesw-resize;}
+.mm-image-sw{left:0;top:100%;cursor:nesw-resize;}
+.mm-image-se{left:100%;top:100%;cursor:nwse-resize;}
+.mm-image-rotate{left:10px;bottom:11px;width:30px;height:30px;min-height:0;padding:0;font-size:1.15rem;line-height:1;}
+.mm-note-image.image-ready:is(.image-selected,.image-resizing,:has(:focus-visible)) :is(.mm-image-handle,.mm-image-rotate){visibility:visible;}
+@media (hover:hover) and (pointer:fine){.mm-note-image.image-ready:hover :is(.mm-image-handle,.mm-image-rotate){visibility:visible;}}
 .mm-calendar-date-link{white-space:normal;}
 #draw-dialog,#draw-form,#draw-surface{overflow-anchor:none;}
 #draw-surface{touch-action:none;user-select:none;-webkit-user-select:none;}
@@ -2764,3 +2777,9 @@ body:not(:has([data-attachment-editor])) .ribbon-tool-group[aria-label="Styles"]
 .notion-doc li.n-todo { display:block; position:relative; padding-inline-start:25px; min-block-size:1.68em; }
 .notion-doc li.n-todo > input[type="checkbox"] { position:absolute; inset-inline-start:0; inset-block-start:.30em; margin:0; transform:none; }
 .notion-doc li.n-todo > span { display:block; min-inline-size:0; min-block-size:1.45em; overflow-wrap:anywhere; }
+
+/* The collapsed caret uses the active run's size across WebKit and Chromium. */
+#notion-editor { position:relative; }
+.notion-doc.has-note-caret { caret-color:transparent; }
+.mm-note-caret{position:absolute;width:1.5px;background:var(--text);z-index:2;pointer-events:none;animation:empty-caret-blink 1s steps(1,end) infinite;}
+@media (prefers-reduced-motion:reduce){.mm-note-caret{animation:none;}}

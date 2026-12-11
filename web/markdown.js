@@ -1,7 +1,7 @@
 import {Marked} from "./vendor/marked.mjs";
 import {renderCode, renderFlowchart, renderMath} from "./note-renderers.js";
-import {readStoredInlineStyle} from "./inline-format.js?v=53-editor3";
-import {readNoteLayout,applyNoteLayout} from "./notion-editor.js?v=53-editor3";
+import {FONT_SIZE_POINTS, readStoredInlineStyle, storedFontCSS} from "./inline-format.js?v=55";
+import {readNoteLayout,applyNoteLayout} from "./notion-editor.js?v=55";
 
 const WIKI = /^(!?)\[\[([^\[\]\n|#]*?)(?:#([^\[\]\n|]*?))?(?:\\?\|([^\[\]\n]*))?\]\]/;
 const FRONTMATTER = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)^((?:---|\.\.\.)[ \t]*(?:\r?\n|$))/m;
@@ -226,10 +226,15 @@ export function renderMarkdown(source, links) {
       case "highlight": return make("mark", token.text);
       case "mmInlineStyle": {
         const node = make(token.style === "semantic" && ["u","sub","sup","strong","em","s"].includes(token.value) ? token.value : token.style === "highlight" ? "mark" : "span");
-        if (token.style === "size") node.dataset.mmSize = token.value;
-        else if (token.style === "highlight") node.dataset.hl = token.value;
+        if (token.style === "size") {
+          node.dataset.mmSize = token.value;
+          if (!FONT_SIZE_POINTS.includes(Number(token.value))) node.style.fontSize = `${token.value}pt`;
+        } else if (token.style === "highlight") {
+          node.dataset.hl = token.value;
+          if (token.value.startsWith("#")) node.style.backgroundColor = token.value;
+        }
         else if (token.style === "color") {node.dataset.mmColor=token.value;node.style.color=token.value;}
-        else if (token.style === "font") {node.dataset.mmFont=token.value;node.style.fontFamily=`"${token.value}", sans-serif`;}
+        else if (token.style === "font") {node.dataset.mmFont=token.value;node.style.fontFamily=storedFontCSS(token.value);}
         return append(node, token.tokens);
       }
       case "inlineTag": {

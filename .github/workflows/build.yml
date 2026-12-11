@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, release/v54]
+    branches: [main, release/v54, release/v55]
     tags: ["v*"]
   pull_request:
     branches: [main]
@@ -17,6 +17,43 @@ permissions:
   contents: read
 
 jobs:
+  editor-v55:
+    if: github.head_ref == 'release/v55' || github.ref == 'refs/heads/release/v55' || github.ref == 'refs/tags/v55' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, engine: chromium}
+          - {os: macos-15, engine: webkit}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    env:
+      MEMORYMAP_UI_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python scripts/prepare_spelling.py
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -p test_v55_spelling.py
+      - run: node --test --experimental-default-type=module tests/*.mjs
+      - name: Install browser for editor regressions
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/memorymap-qa" --no-save playwright@1.62.0
+          cli="$RUNNER_TEMP/memorymap-qa/node_modules/playwright/cli.js"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            node "$cli" install --with-deps "$MEMORYMAP_UI_ENGINE"
+          else
+            node "$cli" install "$MEMORYMAP_UI_ENGINE"
+          fi
+          echo "MEMORYMAP_PLAYWRIGHT=$RUNNER_TEMP/memorymap-qa/node_modules/playwright" >> "$GITHUB_ENV"
+      - run: node tests/browser/editor_v55.cjs
+
   # Do not build an older source checkout under the V54 label.
   # Exercise the restored real API even while the remaining document-source
   # preflight is blocked. This is not a substitute for the native build gate.
@@ -37,11 +74,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python scripts/check_v54_release_source.py
+      - run: |
+          if grep -Fxq 'VERSION = "v55"' telemetry.py; then
+            python scripts/check_v55_release_source.py
+          else
+            python scripts/check_v54_release_source.py
+          fi
 
   # Build and verify every requested platform once after both preflight gates.
   native-build:
-    needs: [source-preflight, v54-api-integration]
+    needs: [source-preflight, v54-api-integration, editor-v55]
+    if: ${{ always() && needs.source-preflight.result == 'success' && needs.v54-api-integration.result == 'success' && (needs.editor-v55.result == 'success' || needs.editor-v55.result == 'skipped') }}
     uses: ./.github/workflows/platform-verification.yml
     with:
       android_only: ${{ github.event_name == 'workflow_dispatch' && inputs.android_only }}
@@ -102,8 +145,8 @@ jobs:
           fail_on_unmatched_files: true
           generate_release_notes: true
           draft: true
-      - name: Publish the verified V54 release
-        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v54' && github.ref == 'refs/heads/main'
+      - name: Publish the verified V55 release
+        if: steps.version.outputs.create == 'true' && steps.version.outputs.tag == 'v55' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}

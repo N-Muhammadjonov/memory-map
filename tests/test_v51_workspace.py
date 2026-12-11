@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 from entity_fields import clean_field
-from spelling import english_words, misspelled_words, one_letter_correction, spelling_suggestions
+from spelling import misspelled_words, spelling_known, one_letter_correction, spelling_suggestions
 from test_vault import LocalApp, PASSWORD
 from vault import VaultError
 
@@ -25,7 +25,7 @@ class WorkspaceV51Tests(unittest.TestCase):
             with self.subTest(typo=typo):
                 suggestions = spelling_suggestions(typo)
                 self.assertEqual(suggestions[0], best)
-                self.assertTrue(set(suggestions) <= english_words())
+                self.assertTrue(all(spelling_known(word) for word in suggestions))
         self.assertEqual(spelling_suggestions("qzxqzxqz"), [])
         self.assertEqual(spelling_suggestions("receive"), [])
         for bad in (None, "space here", "A" * 65, ["speling"]):

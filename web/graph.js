@@ -1181,14 +1181,16 @@ export class NoteGraph {
       const p = this.projected[i];
       const gap = Math.hypot(p.x - x, p.y - y);
       const hitRadius = Math.max(8, p.radius + 4);
+      // The last painted visible disc owns the pixel. Padding may only win
+      // when the pointer misses every actual disc.
+      if (gap <= p.radius) return p;
       if (gap <= hitRadius && gap < distance) {
         nearest = p;
         distance = gap;
       }
     }
-    if (nearest) return nearest;
-    const label = this.labelHits.find(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
-    return label?.point ?? null;
+    const label = [...this.labelHits].reverse().find(box => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
+    return label?.point ?? nearest;
   }
 
   pointAt(point) {
@@ -1282,7 +1284,8 @@ export class NoteGraph {
     if (activate && !this.focusedNode && this.gesture?.orbit && performance.now() - this.gesture.orbitTime < 95) {
       this.orbitMomentum = this.gesture.orbit;
     }
-    const repeat = activate && this.gesture && !this.gesture.moved && previous && this.focusedNode === previous.id &&
+    const repeat = activate && this.gesture && !this.gesture.moved && previous &&
+      (!point || point.id === previous.id) && this.focusedNode === previous.id &&
       now - previous.time <= 600 && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 14;
     if (repeat) {
       this.orbitMomentum = [0, 0];

@@ -358,7 +358,7 @@ export class FileViewer {
         element.src = session.url;
         if (tag === "img") {
           await this.decodeImage(element);
-          if (this.active === session) {await this.annotate(session, 1, element, "markup-visual");if(this.active===session){const rotate=el("button",t("Rotate image"));rotate.type="button";rotate.dataset.documentGroup="view";rotate.addEventListener("click",()=>openImageRotation(element,file.name,saveBlob));this.tools.append(rotate);}}
+          if (this.active === session) {await this.annotate(session, 1, element, "markup-visual");if(this.active===session){const rotate=el("button","↻");rotate.type="button";rotate.className="icon-btn";rotate.title=t("Rotate image");rotate.setAttribute("aria-label",rotate.title);rotate.dataset.documentGroup="view";rotate.addEventListener("click",()=>openImageRotation(element,file.name,saveBlob));this.tools.append(rotate);}}
         } else {
           this.container.replaceChildren(element);
         }

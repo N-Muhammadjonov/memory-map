@@ -138,6 +138,10 @@ export class AttachmentMarkup {
     this.text.rows = 2;
     this.text.hidden = true;
     this.undo = control("button", "markup-undo");
+    this.undo.title = this.undo.textContent;
+    this.undo.setAttribute("aria-label", this.undo.title);
+    this.undo.classList.add("icon-btn");
+    this.undo.textContent = "↶";
     this.undo.addEventListener("click", () => {
       if (!this.history.length) return;
       this.future.push(this.marks);
@@ -145,7 +149,10 @@ export class AttachmentMarkup {
       this.changed();
     });
     this.redo = control("button", "markup-redo");
-    this.redo.textContent = "Redo";
+    this.redo.title = this.redo.textContent;
+    this.redo.setAttribute("aria-label", this.redo.title);
+    this.redo.classList.add("icon-btn");
+    this.redo.textContent = "↷";
     this.redo.addEventListener("click", () => {
       if (!this.future.length) return;
       this.history.push(this.marks);

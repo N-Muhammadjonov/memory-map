@@ -4,22 +4,10 @@ const BLOCK = "p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,div,summary";
 const SKIP = "br,pre,code,a,script,style,button,[hidden],[contenteditable=false],[data-mm-ref],.n-code-box";
 const normalize = word => word.toLowerCase().replace(/[’‘ʻʼ`]/gu, "'");
 const WORD = /\p{L}+(?:['’‘ʻʼ`]\p{L}+)*/gu;
-const ENGLISH = new Set("a an and are as at be been but by can could did do does for from had has have he hello her here him his how i if in is it its may me more most my no not of on one or our out she should so some than that the their them then there these they this those through to too up us very was we were what when where which who will with would yes you your".split(" "));
-const UZBEK = new Set("aka albatta ammo avval aytmoq balki bilan bir birdan biz bizda bizga bormi bugun bu bunga bunday uchun undan uni ular ushbu yoq yaxshi yoz yozing yozmoq yangi yana yordam yomon juda qanday qayerda qaysi qancha qachon haqida ham hali hafta hamma har hech nima nechta nega men meni menga mening mumkin sen senga seni siz sizga sizni salom assalomu alaykum rahmat iltimos mayli xo'p agar kerak kerakmas lekin keyin hozir hozirda avvalo emas edi ekan bor mavjud bola odam dunyo kitob maktab vazifa oila uy ish vaqt kun yil til dars daftar xona matn fayl tugma xato to'g'ri o'zbek o'zbekcha ingliz inglizcha ruscha gap gaplashmoq shunday shu shuni shunda endi ertaga kecha nima bo'ladi bo'lgan bo'lsa bo'lib bo'ldi qoldi keladi ketadi qildi qiladi qilish oling oldi olish bering berdi berish qo'yish ochish saqlash bo'lim joy joylashgan to'liq muammo javob savol raqam so'z soz sozlar togri korish boladi ozbek ozbekcha koz qogoz uzbekcha qorongu oqish oquvchi kop katta kichik mening turib qolgan xuddi huddi keyingi davom et eting mana birinchi ikkinchi tanlang oling falon".split(" "));
-const UZBEK_SUFFIX = /(?:lar(?:imiz|ingiz|ning|dan|ga|da|ni)?|imiz(?:ning|dan|ga|ni|da)?|ingiz|ayotgan(?:da|lar)?|adigan|gan(?:imiz|ingiz|dan|lar|man)?|moqda|moqchi|moq|ning|adigan|maslik|ingizda|ingizni|ingizga|ingizdan)$/u;
-const KNOWN_TYPOS = new Set("speling spelingg recieve definately librery seperate documemt acommodate acommodte".split(" "));
-
-function isUzbek(word) {
-  return UZBEK.has(word) || /[og]'/.test(word) || /^(?:yo|ya|sha|cha|qa)\w+/u.test(word) && UZBEK_SUFFIX.test(word) ||
-    UZBEK.has(word.replace(/(?:lar|ning|dan|ga|da|ni|im|ing|imiz|ingiz|si|mi)$/, ""));
-}
-
-export function acceptsEnglish(source, context, language) {
-  if (language === "uz" || /[^a-z']/u.test(source) || isUzbek(source)) return false;
-  if (language === "en") return true;
-  const words = Array.from(context.matchAll(WORD), match => normalize(match[0]));
-  if (words.some(isUzbek) || words.some(word => /(?:ayotgan|adigan|moqda|ingiz|imiz|moqchi|maslik)$/u.test(word))) return false;
-  return KNOWN_TYPOS.has(source) || words.filter(word => ENGLISH.has(word)).length >= 2;
+// The offline Hunspell dictionaries decide language and spelling. Without
+// explicit name annotations, title-case and acronym tokens are left alone.
+export function checkableSpellToken(source) {
+  return /^[a-z]+(?:['’‘ʻʼ`][a-z]+)*$/.test(source);
 }
 
 function textRuns(doc) {
@@ -47,7 +35,7 @@ function textRuns(doc) {
   return runs;
 }
 
-export function collectSpellWords(doc, caret, completedOnly = false, language = "en") {
+export function collectSpellWords(doc, caret, completedOnly = false) {
   const words = [];
   for (const {text, nodes} of textRuns(doc)) {
     const activeNode = caret && nodes.find(({node}) => node === caret.startContainer);
@@ -56,8 +44,6 @@ export function collectSpellWords(doc, caret, completedOnly = false, language = 
     // Keep the token being edited unmarked, even if the user pauses or adds punctuation.
     const unfinished = cursor > 0 ? text.slice(0, cursor).search(/\S+$/u) : -1;
     let firstIndex = 0, lastIndex = 0;
-    const separators = Array.from(text.matchAll(/(?<=[.!?;:])\s+|[\n,]/gu));
-    let clause = 0, clauseStart = 0;
     for (const match of text.matchAll(WORD)) {
       const source = match[0];
       const start = match.index, end = start + source.length;
@@ -65,13 +51,8 @@ export function collectSpellWords(doc, caret, completedOnly = false, language = 
       if (unfinished >= 0 && end > unfinished && start <= cursor) continue;
       const before = text[start - 1] || " ";
       const after = text[end] || " ";
-      // Ignore abbreviations, identifiers, and words in other alphabets.
-      if (source.length < 2 || source.length > 64 || /^[A-Z]{2,}$/.test(source) || /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
-      while (clause < separators.length && start >= separators[clause].index + separators[clause][0].length) {
-        clauseStart = separators[clause].index + separators[clause][0].length;
-        clause++;
-      }
-      if (!acceptsEnglish(normalize(source), text.slice(clauseStart, separators[clause]?.index), language)) continue;
+      if (source.length < 2 || source.length > 64 || !checkableSpellToken(source) ||
+          /[\p{L}\p{N}_@/]/u.test(before + after)) continue;
       while (start >= nodes[firstIndex].start + nodes[firstIndex].node.length) firstIndex++;
       lastIndex = Math.max(lastIndex, firstIndex);
       while (end > nodes[lastIndex].start + nodes[lastIndex].node.length) lastIndex++;
@@ -85,8 +66,8 @@ export function collectSpellWords(doc, caret, completedOnly = false, language = 
 }
 
 function matchCase(source, word) {
-  const cased = /^[A-Z]/.test(source) ? word[0].toUpperCase() + word.slice(1) : word;
-  return source.includes("’") ? cased.replaceAll("'", "’") : cased;
+  const apostrophe = source.match(/['’‘`]/u)?.[0];
+  return apostrophe ? word.replace(/['’‘ʻʼ`]/gu, apostrophe) : word;
 }
 
 function textAfterWord(block, range, length) {
@@ -142,7 +123,6 @@ export class LocalSpelling {
     this.active = active;
     this.commit = commit;
     this.enabled = false;
-    this.language = "auto";
     this.cache = new Map();
     this.marks = [];
     this.completions = new Set();
@@ -269,21 +249,12 @@ export class LocalSpelling {
     this.schedule();
   }
 
-  setLanguage(language) {
-    this.language = language;
-    this.dismissUndo();
-    for (const controller of this.completions) controller.abort();
-    this.marks = [];
-    this.paint();
-    this.schedule();
-  }
-
   schedule() {
     this.closeMenu();
     clearTimeout(this.timer);
     this.checking?.abort();
     this.paintUndo();
-    if (!this.enabled || this.language === "uz" || !this.active() || this.composing) {
+    if (!this.enabled || !this.active() || this.composing) {
       if (!this.enabled || !this.active()) {
         this.cache.clear();
         for (const controller of this.completions) controller.abort();
@@ -306,7 +277,7 @@ export class LocalSpelling {
     const block = node.parentElement?.closest(BLOCK);
     if (node.parentElement?.closest(SKIP)) return;
     const scope = block && this.doc.contains(block) ? block : this.doc;
-    const [entry] = collectSpellWords(scope, this.caret, true, this.language);
+    const [entry] = collectSpellWords(scope, this.caret, true);
     if (!entry || this.cache.get(entry.word) === false) return;
 
     const delimiter = this.caret.cloneRange();
@@ -331,7 +302,7 @@ export class LocalSpelling {
 
   async refresh() {
     if (!this.enabled || !this.active() || this.composing) return;
-    const words = collectSpellWords(this.doc, this.caret, false, this.language);
+    const words = collectSpellWords(this.doc, this.caret, false);
     const showKnownMarks = () => {
       this.marks = words.filter(({word}) => this.cache.get(word));
       this.paint();

@@ -3,15 +3,35 @@ export const FONT_SIZE_POINTS = Object.freeze([8, 9, 10, 11, 12, 14, 16, 18, 20,
 export const HIGHLIGHT_TONES = Object.freeze(["yellow", "green", "blue", "pink"]);
 export const NOTE_FONTS = Object.freeze(["Arial", "Calibri", "Georgia", "Times New Roman", "Courier New", "Verdana", "Helvetica Neue", "Avenir Next"]);
 
+export const isNoteSize = value => /^\d{1,3}(?:\.\d{1,2})?$/.test(String(value)) && Number(value) >= 4 && Number(value) <= 96;
+export const isNoteFont = value => typeof value === "string" && /^[A-Za-z0-9 -]{1,64}$/.test(value) && /[A-Za-z]/.test(value);
+export const validHighlight = value => HIGHLIGHT_TONES.includes(value) || /^#[0-9a-f]{6}$/i.test(value || "");
+export const storedFontCSS = value => /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui)$/.test(value) ? value : `"${value}", sans-serif`;
+
+// Persisted styles are applied through CSSOM, including when inline style
+// attributes on inserted markup are disabled by the application's CSP.
+export function applyStoredInlineAppearance(root) {
+  for (const span of root.querySelectorAll("span[data-mm-size],span[data-mm-color],span[data-mm-font],mark[data-hl]")) {
+    const {mmSize, mmColor, mmFont, hl} = span.dataset;
+    if (isNoteSize(mmSize) && !FONT_SIZE_POINTS.includes(Number(mmSize))) span.style.fontSize = `${mmSize}pt`;
+    if (/^#[0-9a-f]{6}$/i.test(mmColor || "")) span.style.color = mmColor;
+    if (isNoteFont(mmFont)) span.style.fontFamily = storedFontCSS(mmFont);
+    if (/^#[0-9a-f]{6}$/i.test(hl || "")) {
+      span.style.backgroundColor = hl;
+      span.style.color = "inherit";
+    }
+  }
+}
+
 const styleTagPattern = escaped => escaped
-  ? /&lt;(?:span data-mm-size=&quot;(\d{1,2})&quot;|mark data-mm-hl=&quot;([a-z]+)&quot;|\/(span|mark|u|sub|sup|strong|em|s)|span data-mm-color=&quot;(#[0-9a-fA-F]{6})&quot;|span data-mm-font=&quot;([A-Za-z ]{1,40})&quot;|(u|sub|sup|strong|em|s))&gt;/g
-  : /<(?:span data-mm-size="(\d{1,2})"|mark data-mm-hl="([a-z]+)"|\/(span|mark|u|sub|sup|strong|em|s)|span data-mm-color="(#[0-9a-fA-F]{6})"|span data-mm-font="([A-Za-z ]{1,40})"|(u|sub|sup|strong|em|s))>/g;
+  ? /&lt;(?:span data-mm-size=&quot;(\d{1,3}(?:\.\d{1,2})?)&quot;|mark data-mm-hl=&quot;(#[0-9a-fA-F]{6}|[a-z]+)&quot;|\/(span|mark|u|sub|sup|strong|em|s)|span data-mm-color=&quot;(#[0-9a-fA-F]{6})&quot;|span data-mm-font=&quot;([A-Za-z0-9 -]{1,64})&quot;|(u|sub|sup|strong|em|s))&gt;/g
+  : /<(?:span data-mm-size="(\d{1,3}(?:\.\d{1,2})?)"|mark data-mm-hl="(#[0-9a-fA-F]{6}|[a-z]+)"|\/(span|mark|u|sub|sup|strong|em|s)|span data-mm-color="(#[0-9a-fA-F]{6})"|span data-mm-font="([A-Za-z0-9 -]{1,64})"|(u|sub|sup|strong|em|s))>/g;
 
 function opening(match) {
-  if (match[1] !== undefined) return {tag:"span", type:"size", value:String(Number(match[1])), valid:FONT_SIZE_POINTS.includes(Number(match[1]))};
-  if (match[2] !== undefined) return {tag:"mark", type:"highlight", value:match[2], valid:HIGHLIGHT_TONES.includes(match[2])};
+  if (match[1] !== undefined) return {tag:"span", type:"size", value:String(Number(match[1])), valid:isNoteSize(match[1])};
+  if (match[2] !== undefined) return {tag:"mark", type:"highlight", value:match[2].toLowerCase(), valid:validHighlight(match[2])};
   if (match[4] !== undefined) return {tag:"span", type:"color", value:match[4].toLowerCase(), valid:true};
-  if (match[5] !== undefined) return {tag:"span", type:"font", value:match[5], valid:NOTE_FONTS.includes(match[5])};
+  if (match[5] !== undefined) return {tag:"span", type:"font", value:match[5], valid:isNoteFont(match[5])};
   if (match[6] !== undefined) return {tag:match[6], type:"semantic", value:match[6], valid:true};
   return null;
 }
@@ -46,10 +66,10 @@ export function restoreEscapedInlineStyles(source, stash) {
       const start = stack.pop();
       if (!start.style.valid) continue;
       const {tag,type,value} = start.style;
-      matched.set(start.match.index, type === "highlight" ? `<mark data-hl="${value}">` :
+      matched.set(start.match.index, type === "highlight" ? `<mark data-hl="${value}"${value.startsWith("#") ? ` style="background-color:${value}"` : ""}>` :
         type === "color" ? `<span data-mm-color="${value}" style="color:${value}">` :
-        type === "font" ? `<span data-mm-font="${value}" style="font-family:'${value}',sans-serif">` :
-        type === "semantic" ? `<${tag}>` : `<span data-mm-size="${value}">`);
+        type === "font" ? `<span data-mm-font="${value}" style='font-family:${storedFontCSS(value)}'>` :
+        type === "semantic" ? `<${tag}>` : `<span data-mm-size="${value}"${!FONT_SIZE_POINTS.includes(Number(value)) ? ` style="font-size:${value}pt"` : ""}>`);
       matched.set(match.index, `</${tag}>`);
     } else stack.length = 0;
   }
@@ -61,24 +81,28 @@ export const CARET_PLACEHOLDER = "\u200B";
 
 export function storedSize(value, inner) {
   inner = inner ? inner.replaceAll(CARET_PLACEHOLDER, "") : inner;
-  return inner && FONT_SIZE_POINTS.includes(Number(value)) ? `<span data-mm-size="${Number(value)}">${inner}</span>` : inner;
+  return inner && isNoteSize(value) ? `<span data-mm-size="${Number(value)}">${inner}</span>` : inner;
 }
 
 export function storedHighlight(value, inner) {
-  return inner && HIGHLIGHT_TONES.includes(value) ? `<mark data-mm-hl="${value}">${inner}</mark>` : inner ? `==${inner}==` : "";
+  return inner && validHighlight(value) ? `<mark data-mm-hl="${value}">${inner}</mark>` : inner ? `==${inner}==` : "";
 }
 
 const semanticTags = {bold:"strong",italic:"em",underline:"u",strikeThrough:"s",subscript:"sub",superscript:"sup"};
 const formatSelector = type => ({size: "span[data-mm-size]", highlight: "mark", color: "span[data-mm-color]", font: "span[data-mm-font],font[face]",bold:"strong,b",italic:"em,i",underline:"u",strikeThrough:"s,del,strike",subscript:"sub",superscript:"sup"})[type];
-const validFormat = (type,value,root) => value === null || (Object.hasOwn(semanticTags,type) ? value === true : type === "size" ? FONT_SIZE_POINTS.includes(Number(value)) || !!(root?.dataset?.attachmentEditor && Number(value)>=6 && Number(value)<=96 && Number.isInteger(Number(value)*2)) : type === "highlight" ? HIGHLIGHT_TONES.includes(value) : type === "font" ? NOTE_FONTS.includes(value) : /^#[0-9a-f]{6}$/i.test(value));
+const validFormat = (type,value,root) => value === null || (Object.hasOwn(semanticTags,type) ? value === true : type === "size" ? isNoteSize(value) || !!(root?.dataset?.attachmentEditor && Number(value)>=6 && Number(value)<=96 && Number.isInteger(Number(value)*2)) : type === "highlight" ? validHighlight(value) : type === "font" ? isNoteFont(value) : /^#[0-9a-f]{6}$/i.test(value));
 const formatValue = (element, type) => !element ? null : Object.hasOwn(semanticTags,type) ? true : ({size: element.dataset.mmSize, color: element.dataset.mmColor, font: element.dataset.mmFont || element.getAttribute("face"), highlight: element.dataset.hl || "yellow"})[type];
 
 function styleWrapper(doc, type, value) {
   const wrapper = doc.createElement(semanticTags[type] || (type === "highlight" ? "mark" : "span"));
   if (Object.hasOwn(semanticTags,type)) return wrapper;
-  if (type === "size") wrapper.dataset.mmSize = String(Number(value));
-  else if (type === "highlight") wrapper.dataset.hl = value;
-  else if (type === "font") {wrapper.dataset.mmFont = value;wrapper.style.fontFamily = `"${value}", sans-serif`;}
+  if (type === "size") {
+    wrapper.dataset.mmSize = String(Number(value));
+    if (!FONT_SIZE_POINTS.includes(Number(value))) wrapper.style.fontSize = `${value}pt`;
+  } else if (type === "highlight") {
+    wrapper.dataset.hl = value;
+    if (value.startsWith("#")) wrapper.style.backgroundColor = value;
+  } else if (type === "font") {wrapper.dataset.mmFont = value;wrapper.style.fontFamily = storedFontCSS(value);}
   else { wrapper.dataset.mmColor = value; wrapper.style.color = value; }
   return wrapper;
 }

@@ -383,27 +383,27 @@ Object.assign(DICT.uz, {
 });
 
 Object.assign(DICT.en, {
-  "spell-check": "English spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
+  "spell-check": "English and Uzbek spelling", "profile-settings": "Settings", "profile-account": "Account", "profile-security": "Security", "profile-usage": "Owner statistics", "profile-data": "Import & export", "profile-updates": "Updates",
 });
 
 Object.assign(DICT.uz, {
-  "spell-check": "Inglizcha imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
+  "spell-check": "Inglizcha va o‘zbekcha imlo", "profile-settings": "Sozlamalar", "profile-account": "Hisob", "profile-security": "Xavfsizlik", "profile-usage": "Egasi statistikasi", "profile-data": "Import va eksport", "profile-updates": "Yangilanishlar",
 });
 
 Object.assign(DICT.ru, {
-  "spell-check": "Английская орфография", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
+  "spell-check": "Английская и узбекская орфография", "profile-settings": "Настройки", "profile-account": "Аккаунт", "profile-security": "Безопасность", "profile-usage": "Статистика владельца", "profile-data": "Импорт и экспорт", "profile-updates": "Обновления",
 });
 
 Object.assign(DICT.tr, {
-  "spell-check": "İngilizce yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
+  "spell-check": "İngilizce ve Özbekçe yazım denetimi", "profile-settings": "Ayarlar", "profile-account": "Hesap", "profile-security": "Güvenlik", "profile-usage": "Sahip istatistikleri", "profile-data": "İçe ve dışa aktar", "profile-updates": "Güncellemeler",
 });
 
 Object.assign(DICT.es, {
-  "spell-check": "Ortografía inglesa", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
+  "spell-check": "Ortografía inglesa y uzbeka", "profile-settings": "Ajustes", "profile-account": "Cuenta", "profile-security": "Seguridad", "profile-usage": "Estadísticas del propietario", "profile-data": "Importar y exportar", "profile-updates": "Actualizaciones",
 });
 
 Object.assign(DICT.ar, {
-  "spell-check": "التدقيق الإملائي للإنجليزية", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
+  "spell-check": "التدقيق الإملائي للإنجليزية والأوزبكية", "profile-settings": "الإعدادات", "profile-account": "الحساب", "profile-security": "الأمان", "profile-usage": "إحصاءات المالك", "profile-data": "الاستيراد والتصدير", "profile-updates": "التحديثات",
 });
 
 DICT.ru["fb-note"] = "Сообщение и выбранный снимок экрана отправляются вместе с версией приложения и платформой.";
@@ -415,7 +415,7 @@ Object.assign(DICT.en, {
   "markup-open": "Annotate", "markup-ink": "Pen", "markup-highlight": "Highlighter", "markup-text": "Text",
   "markup-eraser": "Eraser", "markup-color": "Annotation color", "markup-size": "Annotation size",
   "markup-text-input": "Text to place on the page", "markup-text-prompt": "Type text, then tap where it belongs.",
-  "markup-undo": "Undo", "markup-save": "Save marks", "markup-saved": "Annotations saved",
+  "markup-undo": "Undo", "markup-redo": "Redo", "markup-save": "Save marks", "markup-saved": "Annotations saved",
   "markup-unsaved": "Unsaved annotations", "markup-saving": "Saving annotations…",
   "markup-reload": "Reload annotations", "markup-discard": "Discard your unsaved annotations and reload?",
   "markup-limit": "This page has reached its annotation limit.", "markup-layer": "Annotation layer",
@@ -424,7 +424,7 @@ Object.assign(DICT.uz, {
   "markup-open": "Ustiga yozish", "markup-ink": "Qalam", "markup-highlight": "Marker", "markup-text": "Matn",
   "markup-eraser": "O‘chirg‘ich", "markup-color": "Chizma yoki matn rangi", "markup-size": "Chizma yoki matn o‘lchami",
   "markup-text-input": "Sahifaga qo‘yiladigan matn", "markup-text-prompt": "Matnni yozing va sahifadagi joyini bosing.",
-  "markup-undo": "Bekor qilish", "markup-save": "Belgilarni saqlash", "markup-saved": "Belgilar saqlandi",
+  "markup-undo": "Bekor qilish", "markup-redo": "Qayta bajarish", "markup-save": "Belgilarni saqlash", "markup-saved": "Belgilar saqlandi",
   "markup-unsaved": "Saqlanmagan belgilar bor", "markup-saving": "Belgilar saqlanmoqda…",
   "markup-reload": "Belgilarni qayta yuklash", "markup-discard": "Saqlanmagan belgilarni tashlab, qayta yuklaysizmi?",
   "markup-limit": "Sahifadagi belgilar soni chegaraga yetdi.", "markup-layer": "Chizma va matn qatlami",

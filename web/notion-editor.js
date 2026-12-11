@@ -1,9 +1,12 @@
+import {createNoteCaret} from "./note-caret.js";
+import {htmlForNotePaste, noteSelectionClipboard} from "./note-clipboard.js";
+import {imageLayout, imageLayoutSuffix} from "./note-image.js";
 import {parseCalculationText} from "./folder.js";
 import {calculationCardHtml,copyCalculation} from "./folder.js";
 import {applyWordLayout, layoutWordTabs, materialRoot, materialStyle, textColor} from "./material-format.js";
 import {saveBlob} from "./native-downloads.js";
 import {t} from "./i18n.js";
-import {applyInlineStyle, documentTextMatches, startInlineAtCaret, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, NOTE_FONTS, selectionFontSize, transformSelectedText, inlineSelectionState, selectionRuns, toggleSemanticStyle, removeTextStyle} from "./inline-format.js?v=53-editor3";
+import {applyInlineStyle, applyStoredInlineAppearance, documentTextMatches, startInlineAtCaret, startSizeAtCaret, CARET_PLACEHOLDER, exitHighlightAtCaret, isNoteFont, restoreEscapedInlineStyles, storedSize, storedHighlight, FONT_SIZE_POINTS, NOTE_FONTS, selectionFontSize, transformSelectedText, inlineSelectionState, selectionRuns, toggleSemanticStyle, removeTextStyle} from "./inline-format.js?v=55";
 /**
  * Xotira v8 Unified Rich Document Editor (True Notion + Obsidian Experience)
  * - Single unified contentEditable surface:
@@ -609,9 +612,10 @@ export function markdownToDocHtml(markdown) {
     }
 
     // Standalone attachment image
-    const imgMatch = line.match(/^!\[([^\]]*)\]\((attachment:[0-9a-f]{32})\)\s*$/);
+    const imgMatch = line.match(/^!\[([^\]]*)\]\((attachment:[0-9a-f]{32})\)(?:[ \t]+<!--mm-image:(\d{1,4}):([0-3])-->)?\s*$/);
     if (imgMatch) {
-      push(`<div class="n-img-slot" contenteditable="false" data-img-src="${escapeHtml(imgMatch[2])}" data-img-alt="${escapeHtml(imgMatch[1])}"></div>`);
+      const layout = imageLayout(imgMatch[3], imgMatch[4]);
+      push(`<div class="n-img-slot" contenteditable="false" data-img-src="${escapeHtml(imgMatch[2])}" data-img-alt="${escapeHtml(imgMatch[1])}" data-img-width="${layout.width}" data-img-turns="${layout.turns}"></div>`);
       i++;
       continue;
     }
@@ -677,7 +681,7 @@ function inlineDomToMd(node) {
     const marker=semantic==="strong"?"**":semantic==="em"?"*":"~~";return `${marker}${inner}${marker}`;
   }
   if (["u", "sub", "sup"].includes(tag)) return inner ? `<${tag}>${inner}</${tag}>` : "";
-  if (tag === "span" && node.dataset.mmFont && NOTE_FONTS.includes(node.dataset.mmFont)) return inner ? `<span data-mm-font="${node.dataset.mmFont}">${inner}</span>` : "";
+  if (tag === "span" && isNoteFont(node.dataset.mmFont)) return inner ? `<span data-mm-font="${node.dataset.mmFont}">${inner}</span>` : "";
   if (tag === "font" && NOTE_FONTS.includes(node.getAttribute("face"))) return inner ? `<span data-mm-font="${node.getAttribute("face")}">${inner}</span>` : "";
   if (tag === "span" && /underline/.test(node.style.textDecorationLine || node.style.textDecoration)) return inner ? `<u>${inner}</u>` : "";
   if (tag === "mark") return storedHighlight(node.dataset.hl, inner);
@@ -732,7 +736,7 @@ export function docDomToMarkdown(root) {
     } else if (child.classList.contains("n-file-slot")) {
       blocks.push(`[${child.dataset.fileName}](attachment:${child.dataset.fileId})`);
     } else if (child.classList.contains("n-img-slot")) {
-      blocks.push(`![${child.dataset.imgAlt ?? "Image"}](${child.dataset.imgSrc || ""})`);
+      blocks.push(`![${child.dataset.imgAlt ?? "Image"}](${child.dataset.imgSrc || ""})${imageLayoutSuffix(child.dataset.imgWidth, child.dataset.imgTurns)}`);
     } else if (tag === "details") {
       const sum = child.querySelector("summary");
       const inner = child.querySelector(".n-toggle-inner");
@@ -944,6 +948,7 @@ export class NotionEditor {
       <button type="button" data-bm="del" class="danger">× Delete</button>`;
 
     this.container.replaceChildren(this.gutter, this.gutterMenu, this.doc);
+    this.visualCaret = createNoteCaret(this.doc, this.container);
     this.setupBlockGutter();
     this.setupBubbleBar();
 
@@ -1007,13 +1012,25 @@ export class NotionEditor {
     });
 
     this.doc.addEventListener("focus", () => this.syncEmptyCaret());
-    this.doc.addEventListener("blur", () => this.setEmptyCaret(null));
+    this.doc.addEventListener("blur", () => { this.visualCaret.clear(); this.setEmptyCaret(null); });
     this.doc.addEventListener("focusout", e => {
       if (this.readOnly || this.doc.contains(e.relatedTarget)) return;
       for (const box of this.doc.querySelectorAll(".n-code-box")) syncCodeCard(box, true);
     });
 
-    // Clean paste: plain text in code blocks; auto-link bare URLs in normal text
+    this.doc.addEventListener("copy", e => {
+      const selection = document.getSelection();
+      if (!e.clipboardData || !selection?.rangeCount || selection.isCollapsed ||
+          !this.doc.contains(selection.anchorNode) || !this.doc.contains(selection.focusNode)) return;
+      const range = selection.getRangeAt(0);
+      if (range.cloneContents().querySelector("img,[contenteditable=false],pre")) return;
+      const html = noteSelectionClipboard(this.doc, range);
+      if (!html) return;
+      e.clipboardData.setData("text/plain", selection.toString().replaceAll(CARET_PLACEHOLDER, ""));
+      e.clipboardData.setData("text/html", html);
+      e.preventDefault();
+    });
+
     this.doc.addEventListener("paste", e => {
       if (this.readOnly || e.target.closest(".n-mind-slot")) return;
       this.normalizeTodoCaret();
@@ -1046,6 +1063,16 @@ export class NotionEditor {
         else this.doc.append(card);
         this.placeCaretAtEnd(card.querySelector("code"));
         this.emit();
+        return;
+      }
+      const formatted = htmlForNotePaste(e.clipboardData.getData("text/html"), this.doc.ownerDocument);
+      if (formatted && this.doc.contains(anchorEl)) {
+        e.preventDefault();
+        document.execCommand("insertHTML", false, formatted);
+        applyStoredInlineAppearance(this.doc);
+        for (const block of this.doc.querySelectorAll(":scope > [data-mm-paragraph]")) applyNoteLayout(block, readNoteLayout(block.dataset.mmParagraph));
+        this.emit();
+        this.syncEmptyCaret();
         return;
       }
       if (/^https?:\/\/\S+$/i.test(text.trim())) {
@@ -2365,6 +2392,7 @@ export class NotionEditor {
     document.querySelector(".mm-document-find")?._close(false);
     document.getElementById("mm-note-outline")?.remove();
     this.setEmptyCaret(null);
+    this.visualCaret.clear();
     this.composing = false;
     this.readOnly = readOnly;
     this.doc.contentEditable = String(!readOnly);
@@ -2373,6 +2401,7 @@ export class NotionEditor {
     this.lastHighlightSpace = null;
     this.resetFontRange?.();
     this.doc.innerHTML = markdownToDocHtml(markdown);
+    applyStoredInlineAppearance(this.doc);
     for (const checkbox of this.doc.querySelectorAll('.n-todo > input[type="checkbox"]')) checkbox.disabled = readOnly;
     for (const block of this.doc.querySelectorAll(":scope > [data-mm-paragraph]")) applyNoteLayout(block, readNoteLayout(block.dataset.mmParagraph));
     this.syncFontSize?.();
@@ -2519,7 +2548,7 @@ export class NotionEditor {
     if (!this.resolveImage) return;
     for (const slot of this.doc.querySelectorAll(".n-img-slot")) {
       if (source && slot.dataset.imgSrc !== source) continue;
-      const node = this.resolveImage(slot.dataset.imgSrc, slot.dataset.imgAlt);
+      const node = this.resolveImage(slot.dataset.imgSrc, slot.dataset.imgAlt, slot);
       if (node) slot.replaceChildren(node);
     }
   }
@@ -2652,11 +2681,12 @@ export class NotionEditor {
 
   syncEmptyCaret() {
     if (this.readOnly || this.composing || document.activeElement !== this.doc) {
+      this.visualCaret.clear();
       this.setEmptyCaret(null);
       return;
     }
     const selection = window.getSelection();
-    if (!selection?.isCollapsed) { this.setEmptyCaret(null); return; }
+    if (!selection?.isCollapsed) { this.visualCaret.clear(); this.setEmptyCaret(null); return; }
     this.normalizeTodoCaret(selection);
     const block = closestBlock(selection.anchorNode, this.doc);
     const anchor = selection.anchorNode;
@@ -2670,6 +2700,8 @@ export class NotionEditor {
     const target = task || element.closest("p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,summary,.n-toggle-inner,.n-code code") || (block?.matches("p,li,h1,h2,h3,h4,h5,h6,blockquote") ? block : null);
     const empty = target && this.doc.contains(target) && !target.textContent.replaceAll(CARET_PLACEHOLDER, "") && !target.querySelector("img,svg,video,canvas,[contenteditable='false']");
     this.setEmptyCaret(empty ? target : null);
+    if (empty) this.visualCaret.clear();
+    else this.visualCaret.sync();
   }
 
   replaceSymbolShortcut(event, selection) {

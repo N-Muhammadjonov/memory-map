@@ -33,7 +33,7 @@ def verify(browser):
           : Promise.resolve({misspelled:[],suggestions:[]}),
         active:()=>true,commit:()=>{edits++}
       });
-      s.setLanguage('en');s.setEnabled(true);
+      s.setEnabled(true);
       window.resetText = () => {
         const editor=document.querySelector('#editor');
         editor.innerHTML='<p><br></p>'; editor.focus();

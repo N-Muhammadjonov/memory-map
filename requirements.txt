@@ -3,3 +3,5 @@ PyYAML==6.0.3
 certifi==2026.11.20
 
 cmudict==1.1.3
+
+spylls==0.1.7

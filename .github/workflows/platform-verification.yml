@@ -71,6 +71,7 @@ jobs:
             echo "Intel cryptography must not depend on a conflicting dynamic OpenSSL library."
             exit 1
           fi
+      - run: python scripts/prepare_spelling.py
       - run: python -m unittest discover -s tests
       - name: Verify actual native desktop window
         if: runner.os != 'Linux' || matrix.name == 'MemoryMap-linux-x64'
@@ -202,6 +203,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/build_android_pdf_wheel.py
+      - run: python scripts/prepare_spelling.py
       - run: python scripts/prepare_android.py
       - run: gradle -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Enable KVM for Android emulator

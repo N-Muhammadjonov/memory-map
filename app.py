@@ -96,6 +96,9 @@ STATIC = {
     "/graph.js": ("graph.js", "text/javascript"),
     "/notion-editor.js": ("notion-editor.js", "text/javascript"),
     "/inline-format.js": ("inline-format.js", "text/javascript"),
+    "/note-image.js": ("note-image.js", "text/javascript"),
+    "/note-caret.js": ("note-caret.js", "text/javascript"),
+    "/note-clipboard.js": ("note-clipboard.js", "text/javascript"),
     "/spelling.js": ("spelling.js", "text/javascript"),
     "/editor.js": ("editor.js", "text/javascript"),
     "/database-view.js": ("database-view.js", "text/javascript"),
@@ -1417,7 +1420,7 @@ def main() -> None:
     if args.check_spelling:
         from spelling import verify_dictionary
         if not verify_dictionary():
-            raise SystemExit("Bundled English spelling dictionary failed verification.")
+            raise SystemExit("Bundled English and Uzbek spelling dictionaries failed verification.")
         return
     if args.check_auth_service:
         if configured_account().google_available() is not True:
